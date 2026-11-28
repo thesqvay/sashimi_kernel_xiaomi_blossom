@@ -4313,7 +4313,7 @@ static int apply_n12db_get(struct snd_kcontrol *kcontrol,
 static int apply_n12db_set(struct snd_kcontrol *kcontrol,
 			    struct snd_ctl_elem_value *ucontrol)
 {
-	apply_n12db_gain = ucontrol->value.integer.value[0];
+	apply_n12db_gain = false;
 	pr_debug("%s(), hp_impedance = %ld\n",
 		 __func__, ucontrol->value.integer.value[0]);
 	return 0;
