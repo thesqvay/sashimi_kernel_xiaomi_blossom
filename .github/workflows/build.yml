@@ -148,6 +148,30 @@ jobs:
                           f.write(text)
           PYEOF
 
+          python3 - << 'PYEOF'
+          import re, os
+
+          files = ["Makefile", "mm/Makefile", "kernel/sched/Makefile", "arch/arm64/Makefile"]
+          pat = re.compile(
+              r'^[^\n]*-mllvm\s+-(inline-threshold|inlinehint-threshold|unroll-threshold|hot-cold-split)[^\n]*\n',
+              re.M)
+
+          for p in files:
+              if not os.path.isfile(p):
+                  continue
+              s = open(p).read()
+              new, n = pat.subn('', s)
+              if n:
+                  open(p, 'w').write(new)
+              print(f"{p}: removed {n} lines")
+          PYEOF
+
+          echo "--- остатки (должно быть пусто) ---"
+          grep -Hn 'inline-threshold\|inlinehint-threshold\|unroll-threshold\|hot-cold-split' Makefile mm/Makefile kernel/sched/Makefile arch/arm64/Makefile || echo clean
+
+          echo "--- осиротевшие -mllvm (должно быть пусто) ---"
+          grep -HnE '\+= *-mllvm *$' Makefile mm/Makefile kernel/sched/Makefile arch/arm64/Makefile || echo clean
+          
       - name: Build
         run: |
           set -euo pipefail
@@ -279,7 +303,8 @@ jobs:
             -d SECURITY_DMESG_RESTRICT -d IO_STRICT_DEVMEM \
             -e BSD_PROCESS_ACCT -e TASK_DELAY_ACCT \
             -d CPU_ISOLATION \
-            -e SUSPEND_SKIP_SYNC -e WQ_POWER_EFFICIENT_DEFAULT
+            -e SUSPEND_SKIP_SYNC -e WQ_POWER_EFFICIENT_DEFAULT \
+            -d SERIAL_AMBA_PL011 -d SERIAL_AMBA_PL011_CONSOLE -d GPIO_PL061 -d RTC_DRV_PL030 -d RTC_DRV_PL031 -d COMMON_CLK_SCPI -d ARM_SCPI_CPUFREQ -d ARM_SCPI_PROTOCOL -d ARM_SCMI_CPUFREQ -d ARM_SCMI_PROTOCOL
 
           make O=out ARCH="$ARCH" "${TC[@]}" olddefconfig
 
