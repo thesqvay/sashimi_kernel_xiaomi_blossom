@@ -3868,9 +3868,9 @@ firmware_class.path=/vendor/firmware";
 				<&dvfsrc_freq_opp1>,
 				<&dvfsrc_freq_opp2>;
 		cm_mgr,cp_down = <100 100>;
-		cm_mgr,cp_up = <100 100>;
-		cm_mgr,dt_down = <0 3>;
-		cm_mgr,dt_up = <0 3>;
+		cm_mgr,cp_up = <250 250>;
+		cm_mgr,dt_down = <10 10>;
+		cm_mgr,dt_up = <0 0>;
 		cm_mgr,vp_down = <100 100>;
 		cm_mgr,vp_up = <100 100>;
 
