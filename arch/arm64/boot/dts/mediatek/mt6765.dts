@@ -405,57 +405,57 @@ firmware_class.path=/vendor/firmware";
 			STANDBY: standby {
 				compatible = "arm,idle-state";
 				arm,psci-suspend-param = <0x00000001>;
-				entry-latency-us = <600>;
-				exit-latency-us = <600>;
-				min-residency-us = <1200>;
+				entry-latency-us = <150>;
+				exit-latency-us = <150>;
+				min-residency-us = <400>;
 			};
 
 			MCDI_CPU: mcdi-cpu {
 				compatible = "arm,idle-state";
 				arm,psci-suspend-param = <0x00010001>;
-				entry-latency-us = <600>;
-				exit-latency-us = <600>;
-				min-residency-us = <1200>;
+				entry-latency-us = <150>;
+				exit-latency-us = <150>;
+				min-residency-us = <400>;
 			};
 
 			MCDI_CLUSTER: mcdi-cluster {
 				compatible = "arm,idle-state";
 				arm,psci-suspend-param = <0x01010001>;
-				entry-latency-us = <600>;
-				exit-latency-us = <600>;
-				min-residency-us = <1200>;
+				entry-latency-us = <150>;
+				exit-latency-us = <150>;
+				min-residency-us = <400>;
 			};
 
 			SODI: sodi {
 				compatible = "arm,idle-state";
 				arm,psci-suspend-param = <0x01010002>;
-				entry-latency-us = <800>;
-				exit-latency-us = <1000>;
-				min-residency-us = <2000>;
+				entry-latency-us = <350>;
+				exit-latency-us = <450>;
+				min-residency-us = <900>;
 			};
 
 			SODI3: sodi3 {
 				compatible = "arm,idle-state";
 				arm,psci-suspend-param = <0x01010003>;
-				entry-latency-us = <800>;
-				exit-latency-us = <1000>;
-				min-residency-us = <2000>;
+				entry-latency-us = <350>;
+				exit-latency-us = <450>;
+				min-residency-us = <900>;
 			};
 
 			DPIDLE: dpidle {
 				compatible = "arm,idle-state";
 				arm,psci-suspend-param = <0x01010004>;
-				entry-latency-us = <800>;
-				exit-latency-us = <1000>;
-				min-residency-us = <2000>;
+				entry-latency-us = <350>;
+				exit-latency-us = <450>;
+				min-residency-us = <900>;
 			};
 
 			SUSPEND: suspend {
 				compatible = "arm,idle-state";
 				arm,psci-suspend-param = <0x01010005>;
-				entry-latency-us = <800>;
-				exit-latency-us = <1000>;
-				min-residency-us = <2000>;
+				entry-latency-us = <350>;
+				exit-latency-us = <450>;
+				min-residency-us = <900>;
 			};
 		};
 	};
