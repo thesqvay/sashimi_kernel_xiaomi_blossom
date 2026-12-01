@@ -173,7 +173,7 @@ struct eem_det eem_detectors[NR_EEM_DET] = {
 #endif
 		.ctrl_id	= EEM_CTRL_CCI,
 		.features	= 0,
-		.max_freq_khz	= 1051000,
+		.max_freq_khz   = 1251000,
 		.VBOOT		= VBOOT_VAL, /* 10uV */
 		.VMAX		= VMAX_VAL,
 		.VMIN		= VMIN_VAL,
