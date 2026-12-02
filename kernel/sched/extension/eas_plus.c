@@ -276,7 +276,7 @@ int select_task_prefer_cpu(struct task_struct *p, int new_cpu)
 	struct perf_order_domain *tmp_domain[5] = {0, 0, 0, 0, 0};
 	int i, iter_domain, domain_cnt = 0;
 	int iter_cpu;
-	struct cpumask *tsk_cpus_allow = p->cpus_ptr;
+	const struct cpumask *tsk_cpus_allow = p->cpus_ptr;
 
 	task_prefer = cpu_prefer(p);
 

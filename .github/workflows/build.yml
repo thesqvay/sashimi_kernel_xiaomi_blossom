@@ -10,61 +10,93 @@ env:
   KERNEL_DEFCONFIG: blossom_defconfig
   CLANG_DIR: /tmp/proton-clang
   CCACHE_DIR: /home/runner/.ccache
-  OPT_FLAGS: -ffast-math
-  REMOVE_FLAGS: 
-  LINK_FLAGS: --lto-O3 --gc-sections --icf=safe
+  OPT_FLAGS:
+  REMOVE_FLAGS:
+  LINK_FLAGS: --lto-O3
   WARN_FLAGS: -Wno-unknown-warning-option -Wno-error=implicit-function-declaration -Wno-error=implicit-int -Wno-error=int-conversion -Wno-error=incompatible-function-pointer-types
   OPP_TABLE: drivers/misc/mediatek/base/power/cpufreq_v1/src/mach/mt6765/mtk_cpufreq_opp_table.h
   BUILD_TAG: O3
-
+ 
 jobs:
   build:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          submodules: recursive
           fetch-depth: 1
-
+          submodules: false
+          lfs: false
+          persist-credentials: false
+         
       - name: KernelSU
         run: |
           set -euo pipefail
+
           git submodule update --init --recursive --depth=1
-          git -C KernelSU fetch --tags --force --depth=1
-          git -C KernelSU checkout v4.2.0-rc3
+
           test -f drivers/kernelsu/Kconfig
           git -C KernelSU rev-parse --short HEAD
 
-      - name: Dependencies
+      - name: Install dependencies
         run: |
           set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            bc build-essential libelf-dev cpio \
-            ca-certificates ccache kmod
 
-      - name: Setup Neutron Clang
+          sudo apt-get update -qq
+
+          sudo apt-get install -y -qq --no-install-recommends \
+            bc \
+            build-essential \
+            binutils \
+            bison \
+            flex \
+            libelf-dev \
+            libssl-dev \
+            libncurses-dev \
+            cpio \
+            ca-certificates \
+            curl \
+            git \
+            ccache \
+            kmod \
+            python3 \
+            perl \
+            rsync \
+            xz-utils \
+            zstd
+
+          sudo apt-get clean
+          sudo rm -rf /var/lib/apt/lists/*
+
+      - name: Setup Clang 17.0.6
         run: |
           set -euo pipefail
 
           mkdir -p "$CLANG_DIR"
           cd "$CLANG_DIR"
 
-          curl -fsSLO https://raw.githubusercontent.com/Neutron-Toolchains/antman/main/antman
-          chmod +x antman
+          curl -fL --retry 3 \
+            "https://cdn.kernel.org/pub/tools/llvm/files/llvm-17.0.6-x86_64.tar.gz" \
+            -o llvm.tar.gz
 
-          ./antman -S=latest --noprogress --noaxel
+          tar -xzf llvm.tar.gz --strip-components=1
+          rm -f llvm.tar.gz
 
           echo "$CLANG_DIR/bin" >> "$GITHUB_PATH"
 
-          test -x bin/clang
-          test -x bin/ld.lld
+          export PATH="$CLANG_DIR/bin:$PATH"
 
-          ./antman --info
-          ./bin/clang --version
-          ./bin/ld.lld --version
+          echo "===== CLANG ====="
+          clang --version
+
+          echo "===== LLD ====="
+          ld.lld --version
+
+          echo "===== LLVM TOOLS ====="
+          llvm-ar --version
+          llvm-nm --version
+          llvm-strip --version
 
       - name: Cache
         uses: actions/cache@v4
@@ -198,25 +230,28 @@ jobs:
           ccache -z
 
           TC=(
-            CC="ccache clang"
-            LD=ld.lld
-            AR=llvm-ar
-            NM=llvm-nm
-            STRIP=llvm-strip
-            OBJCOPY=llvm-objcopy
-            OBJDUMP=llvm-objdump
-            OBJSIZE=llvm-size
-            READELF=llvm-readelf
-            HOSTCC=clang
-            HOSTCXX=clang++
-            HOSTAR=llvm-ar
-            HOSTLD=ld.lld
-            LLVM=1
-            LLVM_IAS=1
-            CROSS_COMPILE=aarch64-linux-gnu-
-            CROSS_COMPILE_ARM32=arm-linux-gnueabi-
-            CROSS_COMPILE_COMPAT=arm-linux-gnueabi-
-            KCFLAGS="$OPT_FLAGS $WARN_FLAGS"
+          CC="ccache clang"
+          LD=ld.lld
+          AR=llvm-ar
+          NM=llvm-nm
+          STRIP=llvm-strip
+          OBJCOPY=llvm-objcopy
+          OBJDUMP=llvm-objdump
+          OBJSIZE=llvm-size
+          READELF=llvm-readelf
+
+          HOSTCC=clang
+          HOSTCXX=clang++
+          HOSTAR=llvm-ar
+          HOSTLD=ld.lld
+
+          CLANG_TRIPLE=aarch64-linux-gnu-
+          CROSS_COMPILE=aarch64-linux-gnu-
+          CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+
+          LLVM_IAS=1
+
+          KCFLAGS="$OPT_FLAGS $WARN_FLAGS"
           )
 
           make O=out ARCH="$ARCH" "${TC[@]}" "$KERNEL_DEFCONFIG"
