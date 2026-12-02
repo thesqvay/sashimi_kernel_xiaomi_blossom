@@ -66,15 +66,16 @@ static u32 suspend_pcm_flags = {
 	/* SPM_FLAG_DIS_CPU_PDN | */
 	/* SPM_FLAG_DIS_INFRA_PDN | */
 	/* SPM_FLAG_DIS_DDRPHY_PDN | */
-	SPM_FLAG_DIS_VCORE_DVS |
-	SPM_FLAG_DIS_VCORE_DFS |
+	/* SPM_FLAG_DIS_VCORE_DVS | */
+	/* SPM_FLAG_DIS_VCORE_DFS | */
 	/* SPM_FLAG_DIS_VPROC_VSRAM_DVS | */
 	SPM_FLAG_DIS_ATF_ABORT |
 	SPM_FLAG_SUSPEND_OPTION
 };
 
 static u32 suspend_pcm_flags1 = {
-	SPM_FLAG1_ENABLE_CPU_SLEEP_VOLT
+	SPM_FLAG1_ENABLE_CPU_SLEEP_VOLT |
+	SPM_FLAG1_VCORE_LP_0P7V
 };
 
 static inline void spm_suspend_footprint(enum spm_suspend_step step)
