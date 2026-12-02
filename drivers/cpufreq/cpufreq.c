@@ -365,6 +365,8 @@ static void cpufreq_notify_transition(struct cpufreq_policy *policy,
 		cpufreq_stats_record_transition(policy, freqs->new);
 		cpufreq_times_record_transition(policy, freqs->new);
 		policy->cur = freqs->new;
+		arch_set_freq_scale(policy->cpus, freqs->new,
+				    policy->cpuinfo.max_freq);
 	}
 }
 
