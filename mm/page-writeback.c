@@ -44,7 +44,7 @@
 /*
  * Sleep at most 200ms at a time in balance_dirty_pages().
  */
-#define MAX_PAUSE		max(HZ/5, 1)
+#define MAX_PAUSE		max(HZ/20, 1)
 
 /*
  * Try to keep balance_dirty_pages() call intervals higher than this many pages
