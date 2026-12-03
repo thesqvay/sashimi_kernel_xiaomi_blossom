@@ -640,13 +640,21 @@ int32_t nvt_check_fw_reset_state(RST_COMPLETE_STATE check_reset_state)
 	int32_t retry_max = (check_reset_state == RESET_STATE_INIT) ? 10 : 50;
 
 	//---set xdata index to EVENT BUF ADDR---
-	nvt_set_page(ts->mmap->EVENT_BUF_ADDR | EVENT_MAP_RESET_COMPLETE);
+	ret = nvt_set_page(ts->mmap->EVENT_BUF_ADDR | EVENT_MAP_RESET_COMPLETE);
+	if (ret < 0) {
+		NVT_ERR("set reset-state page failed, ret=%d\n", ret);
+		return ret;
+	}
 
 	while (1) {
 		//---read reset state---
 		buf[0] = EVENT_MAP_RESET_COMPLETE;
 		buf[1] = 0x00;
-		CTP_SPI_READ(ts->client, buf, 6);
+		ret = CTP_SPI_READ(ts->client, buf, 6);
+		if (ret < 0) {
+			NVT_ERR("read reset state failed, ret=%d\n", ret);
+			return ret;
+		}
 
 		if ((buf[1] >= check_reset_state) && (buf[1] <= RESET_STATE_MAX)) {
 			ret = 0;
@@ -680,18 +688,31 @@ int32_t nvt_read_pid(void)
 	uint8_t buf[3] = {0};
 
 	//---set xdata index to EVENT BUF ADDR---
-	nvt_set_page(ts->mmap->EVENT_BUF_ADDR | EVENT_MAP_PROJECTID);
+	int32_t ret = nvt_set_page(ts->mmap->EVENT_BUF_ADDR | EVENT_MAP_PROJECTID);
+	if (ret < 0) {
+		NVT_ERR("set project-id page failed, ret=%d\n", ret);
+		return ret;
+	}
 
 	//---read project id---
 	buf[0] = EVENT_MAP_PROJECTID;
 	buf[1] = 0x00;
 	buf[2] = 0x00;
-	CTP_SPI_READ(ts->client, buf, 3);
+	ret = CTP_SPI_READ(ts->client, buf, 3);
+	if (ret < 0) {
+		NVT_ERR("read project id failed, ret=%d\n", ret);
+		nvt_set_page(ts->mmap->EVENT_BUF_ADDR);
+		return ret;
+	}
 
 	ts->nvt_pid = (buf[2] << 8) + buf[1];
 
 	//---set xdata index to EVENT BUF ADDR---
-	nvt_set_page(ts->mmap->EVENT_BUF_ADDR);
+	ret = nvt_set_page(ts->mmap->EVENT_BUF_ADDR);
+	if (ret < 0) {
+		NVT_ERR("restore event-buffer page failed, ret=%d\n", ret);
+		return ret;
+	}
 
 	NVT_LOG("PID=%04X\n", ts->nvt_pid);
 
@@ -715,11 +736,20 @@ int32_t nvt_get_fw_info(void)
 
 info_retry:
 	//---set xdata index to EVENT BUF ADDR---
-	nvt_set_page(ts->mmap->EVENT_BUF_ADDR | EVENT_MAP_FWINFO);
+	ret = nvt_set_page(ts->mmap->EVENT_BUF_ADDR | EVENT_MAP_FWINFO);
+	if (ret < 0) {
+		NVT_ERR("set firmware-info page failed, ret=%d\n", ret);
+		return ret;
+	}
 
 	//---read fw info---
 	buf[0] = EVENT_MAP_FWINFO;
-	CTP_SPI_READ(ts->client, buf, 17);
+	ret = CTP_SPI_READ(ts->client, buf, 17);
+	if (ret < 0) {
+		NVT_ERR("read firmware info failed, ret=%d\n", ret);
+		nvt_set_page(ts->mmap->EVENT_BUF_ADDR);
+		return ret;
+	}
 	ts->fw_ver = buf[1];
 	ts->x_num = buf[3];
 	ts->y_num = buf[4];
@@ -779,7 +809,12 @@ info_retry:
 #endif
 
 	//---Get Novatek PID---
-	nvt_read_pid();
+	{
+		int32_t pid_ret = nvt_read_pid();
+
+		if (pid_ret < 0)
+			return pid_ret;
+	}
 
 	return ret;
 }
@@ -1110,6 +1145,10 @@ static int32_t nvt_parse_dt(struct device *dev)
 #if NVT_TOUCH_SUPPORT_HW_RST
 	ts->reset_gpio = of_get_named_gpio_flags(np, "novatek,reset-gpio", 0, &ts->reset_flags);
 	NVT_LOG("novatek,reset-gpio=%d\n", ts->reset_gpio);
+	if (!gpio_is_valid(ts->reset_gpio)) {
+		NVT_ERR("invalid novatek,reset-gpio=%d\n", ts->reset_gpio);
+		return -EINVAL;
+	}
 #endif
 	ts->irq_gpio = of_get_named_gpio_flags(np, "novatek,irq-gpio", 0, &ts->irq_flags);
 	NVT_LOG("novatek,irq-gpio=%d\n", ts->irq_gpio);
@@ -1156,13 +1195,15 @@ static int nvt_gpio_config(struct nvt_ts_data *ts)
 	int32_t ret = 0;
 
 #if NVT_TOUCH_SUPPORT_HW_RST
-	/* request RST-pin (Output/High) */
-	if (gpio_is_valid(ts->reset_gpio)) {
-		ret = gpio_request_one(ts->reset_gpio, GPIOF_OUT_INIT_LOW, "NVT-tp-rst");
-		if (ret) {
-			NVT_ERR("Failed to request NVT-tp-rst GPIO\n");
-			goto err_request_reset_gpio;
-		}
+	/* Request the reset line and hold it low until the reset sequence. */
+	if (!gpio_is_valid(ts->reset_gpio)) {
+		NVT_ERR("invalid reset GPIO: %d\n", ts->reset_gpio);
+		return -EINVAL;
+	}
+	ret = gpio_request_one(ts->reset_gpio, GPIOF_OUT_INIT_LOW, "NVT-tp-rst");
+	if (ret) {
+		NVT_ERR("Failed to request NVT-tp-rst GPIO (%d)\n", ret);
+		return ret;
 	}
 #endif
 
@@ -1277,6 +1318,24 @@ static uint8_t nvt_wdt_fw_recovery(uint8_t *point_data)
 
    return recovery_enable;
 }
+
+static void nvt_release_all_fingers(void)
+{
+	int i;
+
+#if MT_PROTOCOL_B
+	for (i = 0; i < ts->max_touch_num; i++) {
+		input_mt_slot(ts->input_dev, i);
+		input_report_abs(ts->input_dev, ABS_MT_TOUCH_MAJOR, 0);
+		input_report_abs(ts->input_dev, ABS_MT_PRESSURE, 0);
+		input_mt_report_slot_state(ts->input_dev, MT_TOOL_FINGER, false);
+	}
+#else
+	input_mt_sync(ts->input_dev);
+#endif
+	input_report_key(ts->input_dev, BTN_TOUCH, 0);
+	input_sync(ts->input_dev);
+}
 #endif	/* #if NVT_TOUCH_WDT_RECOVERY */
 
 #define POINT_DATA_LEN 65
@@ -1322,12 +1381,26 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 	}
 
 #if NVT_TOUCH_WDT_RECOVERY
-   /* ESD protect by WDT */
-   if (nvt_wdt_fw_recovery(point_data)) {
-       NVT_ERR("Recover for fw reset, %02X\n", point_data[1]);
-       nvt_update_firmware(ts->boot_update_firmware_name);
-       goto XFER_ERROR;
-   }
+	/* Recover only after the controller reports the WDT pattern. */
+	if (nvt_wdt_fw_recovery(point_data)) {
+		NVT_ERR("WDT pattern detected, releasing touch slots and reloading firmware\n");
+		nvt_release_all_fingers();
+
+		ret = nvt_update_firmware(ts->boot_update_firmware_name);
+		if (ret) {
+			NVT_ERR("WDT firmware recovery failed (%d)\n", ret);
+			goto XFER_ERROR;
+		}
+
+		ret = nvt_check_fw_reset_state(RESET_STATE_REK);
+		if (ret) {
+			NVT_ERR("WDT firmware recovery reset-state check failed (%d)\n", ret);
+			goto XFER_ERROR;
+		}
+
+		NVT_LOG("WDT firmware recovery completed successfully\n");
+		goto XFER_ERROR;
+	}
 #endif /* #if NVT_TOUCH_WDT_RECOVERY */
 
 #if NVT_TOUCH_ESD_PROTECT
@@ -1854,7 +1927,11 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 	NVT_LOG("mode=%d, max_speed_hz=%d\n", ts->client->mode, ts->client->max_speed_hz);
 
 	//---parse dts---
-	nvt_parse_dt(&client->dev);
+	ret = nvt_parse_dt(&client->dev);
+	if (ret) {
+		NVT_ERR("device-tree parsing failed (%d)\n", ret);
+		goto err_spi_setup;
+	}
 
 	//---config regulator---
 #if WAKEUP_GESTURE
@@ -2479,6 +2556,8 @@ return:
 *******************************************************/
 static int32_t nvt_ts_resume(struct device *dev)
 {
+	int32_t ret = 0;
+
 	if (bTouchIsAwake) {
 		NVT_LOG("Touch is already resume\n");
 		return 0;
@@ -2499,10 +2578,18 @@ static int32_t nvt_ts_resume(struct device *dev)
 #if NVT_TOUCH_SUPPORT_HW_RST
 	gpio_set_value(ts->reset_gpio, 1);
 #endif
-	if (nvt_update_firmware(ts->boot_update_firmware_name)) {
-		NVT_ERR("download firmware failed, ignore check fw state\n");
-	} else {
-		nvt_check_fw_reset_state(RESET_STATE_REK);
+	ret = nvt_update_firmware(ts->boot_update_firmware_name);
+	if (ret) {
+		NVT_ERR("download firmware failed (%d), abort resume\n", ret);
+		mutex_unlock(&ts->lock);
+		return ret;
+	}
+
+	ret = nvt_check_fw_reset_state(RESET_STATE_REK);
+	if (ret) {
+		NVT_ERR("firmware reset state check failed (%d), abort resume\n", ret);
+		mutex_unlock(&ts->lock);
+		return ret;
 	}
 
 #if WAKEUP_GESTURE
