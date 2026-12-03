@@ -713,9 +713,9 @@ KBUILD_CFLAGS += -ffp-contract=fast
 KBUILD_CFLAGS += -mllvm -hot-cold-split=true
 
 ifdef CONFIG_INLINE_OPTIMIZATION
-KBUILD_CFLAGS	+= -mllvm -inline-threshold=2000
-KBUILD_CFLAGS	+= -mllvm -inlinehint-threshold=3000
-KBUILD_CFLAGS   += -mllvm -unroll-threshold=1200
+KBUILD_CFLAGS	+= -mllvm -inline-threshold=200
+KBUILD_CFLAGS	+= -mllvm -inlinehint-threshold=300
+KBUILD_CFLAGS   += -mllvm -unroll-threshold=150
 endif
 
 KBUILD_CFLAGS	+= $(OPT_FLAGS)

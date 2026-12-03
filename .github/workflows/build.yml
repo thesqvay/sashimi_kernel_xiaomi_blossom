@@ -144,13 +144,18 @@ jobs:
 
           # Новые умеренные значения. Для AArch64 выше ~1200 возможны miscompiles,
           # а 15000 — это +28% к .text и гарантированные промахи I-cache на Cortex-A53.
-          NEW_INLINE = 600
-          NEW_INLINEHINT = 750
+          NEW_INLINE = 200
+          NEW_INLINEHINT = 300
+          NEW_UNROLL = 150
 
           INSERT_BLOCK = (
               "ifeq ($(cc-name),clang)\n"
               f"KBUILD_CFLAGS += -mllvm -inline-threshold={NEW_INLINE}\n"
               f"KBUILD_CFLAGS += -mllvm -inlinehint-threshold={NEW_INLINEHINT}\n"
+              f"KBUILD_CFLAGS += -mllvm -unroll-threshold={NEW_UNROLL}\n"
+              f"KBUILD_LDFLAGS += -mllvm -inline-threshold={NEW_INLINE}\n"
+              f"KBUILD_LDFLAGS += -mllvm -inlinehint-threshold={NEW_INLINEHINT}\n"
+              f"KBUILD_LDFLAGS += -mllvm -unroll-threshold={NEW_UNROLL}\n"
               "endif\n"
           )
 
