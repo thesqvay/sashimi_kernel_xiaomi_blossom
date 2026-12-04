@@ -54,7 +54,7 @@
 /*
  * When doing wakeups, attempt to limit superfluous scans of the LLC domain.
  */
-#define SCHED_FEAT_SIS_AVG_CPU 1
+#define SCHED_FEAT_SIS_AVG_CPU 0
 #define SCHED_FEAT_SIS_PROP 1
 
 /*
@@ -99,7 +99,7 @@
 /*
  * Fast pre-selection of CPU candidates for EAS.
  */
-#define SCHED_FEAT_FIND_BEST_TARGET 1
+#define SCHED_FEAT_FIND_BEST_TARGET 0
 
 /*
  * Energy aware scheduling algorithm choices:

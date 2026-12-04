@@ -74,8 +74,7 @@ static u32 suspend_pcm_flags = {
 };
 
 static u32 suspend_pcm_flags1 = {
-	SPM_FLAG1_ENABLE_CPU_SLEEP_VOLT |
-	SPM_FLAG1_VCORE_LP_0P7V
+	SPM_FLAG1_ENABLE_CPU_SLEEP_VOLT
 };
 
 static inline void spm_suspend_footprint(enum spm_suspend_step step)
