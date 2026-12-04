@@ -1270,22 +1270,142 @@ static uint8_t nvt_fw_recovery(uint8_t *point_data)
 	return detected;
 }
 
+#if NVT_TOUCH_WDT_RECOVERY
+static struct work_struct nvt_wdt_recovery_work;
+static struct workqueue_struct *nvt_wdt_recovery_wq;
+static atomic_t wdt_recovery_pending = ATOMIC_INIT(0);
+#endif
+static atomic_t irq_empty_cnt = ATOMIC_INIT(0);
+static atomic_t active_fingers = ATOMIC_INIT(0);
+static unsigned long last_diff_check_jiffies;
+static uint8_t diff_drift_streak = 0;
+static void nvt_release_all_fingers(void);
+
+static void nvt_hw_reset_pulse(void)
+{
+#if NVT_TOUCH_SUPPORT_HW_RST
+	if (gpio_is_valid(ts->reset_gpio)) {
+		gpio_set_value(ts->reset_gpio, 0);
+		usleep_range(2000, 2500);
+		gpio_set_value(ts->reset_gpio, 1);
+		usleep_range(10000, 11000);
+		if (gpio_get_value(ts->reset_gpio) == 0)
+			NVT_ERR("reset_gpio failed to return high after pulse!\n");
+	}
+#endif
+}
+
+#if NVT_TOUCH_WDT_RECOVERY
+
+#endif
+
+#if NVT_TOUCH_EXT_PROC
+#ifndef TEST_MODE_2
+#define TEST_MODE_2 0x7F
+#endif
+#ifndef NORMAL_MODE
+#define NORMAL_MODE 0x00
+#endif
+static int32_t nvt_diff_buf[1024];
+extern void nvt_change_mode(uint8_t mode);
+extern uint8_t nvt_get_fw_pipe(void);
+extern void nvt_read_mdata(uint32_t xdata_addr, uint32_t xdata_btn_addr);
+extern void nvt_get_mdata(int32_t *buf, uint8_t *m_x_num, uint8_t *m_y_num);
+
+static bool nvt_check_diff_negative_drift(void)
+{
+	int total = ts->x_num * ts->y_num;
+	int i, below14 = 0, below21 = 0;
+	int64_t sum = 0;
+	int32_t min_val = 0, avg_val = 0;
+	uint8_t x_num = 0, y_num = 0;
+
+	if (total <= 0 || total > 1024)
+		return false;
+
+	if (nvt_clear_fw_status())
+		return false;
+
+	nvt_change_mode(TEST_MODE_2);
+
+	if (nvt_check_fw_status()) {
+		nvt_change_mode(NORMAL_MODE);
+		return false;
+	}
+
+	if (nvt_get_fw_pipe() == 0)
+		nvt_read_mdata(ts->mmap->DIFF_PIPE0_ADDR, ts->mmap->DIFF_BTN_PIPE0_ADDR);
+	else
+		nvt_read_mdata(ts->mmap->DIFF_PIPE1_ADDR, ts->mmap->DIFF_BTN_PIPE1_ADDR);
+
+	nvt_get_mdata(nvt_diff_buf, &x_num, &y_num);
+	nvt_change_mode(NORMAL_MODE);
+
+	for (i = 0; i < total; i++) {
+		int32_t v = nvt_diff_buf[i];
+		sum += v;
+		if (v < min_val)
+			min_val = v;
+		if (v <= -14)
+			below14++;
+		if (v <= -21)
+			below21++;
+	}
+
+	avg_val = (int32_t)div_s64(sum, total);
+
+	if ((avg_val <= -9) || (below14 >= 75) || (below21 >= 12)) {
+		diff_drift_streak++;
+		NVT_ERR("DIFF negative drift detected (avg=%d, min=%d, below14=%d, below21=%d, streak=%d), triggering recovery\n",
+			avg_val, min_val, below14, below21, diff_drift_streak);
+		return true;
+	}
+
+	NVT_LOG("DIFF idle check ok (avg=%d, min=%d, below14=%d, below21=%d)\n",
+		avg_val, min_val, below14, below21);
+	diff_drift_streak = 0;
+	return false;
+}
+#else
+static inline bool nvt_check_diff_negative_drift(void) { return false; }
+#endif
+
 static void nvt_esd_check_func(struct work_struct *work)
 {
 	unsigned int timer = jiffies_to_msecs(jiffies - irq_timer);
+	int empty_irqs = atomic_xchg(&irq_empty_cnt, 0);
+	bool irq_storm = (empty_irqs > 450);
+	bool touch_stuck = (timer > NVT_TOUCH_ESD_CHECK_PERIOD) && (atomic_read(&active_fingers) > 0);
 
-	//NVT_LOG("esd_check = %d (retry %d)\n", esd_check, esd_retry);	//DEBUG
+	if (esd_check && bTouchIsAwake && ((timer > NVT_TOUCH_ESD_CHECK_PERIOD) || irq_storm)) {
+		bool diff_drift = false;
+		unsigned long diff_cooldown = (diff_drift_streak >= 2) ? msecs_to_jiffies(15000) : msecs_to_jiffies(4000);
 
-	if ((timer > NVT_TOUCH_ESD_CHECK_PERIOD) && esd_check) {
 		mutex_lock(&ts->lock);
-		NVT_ERR("do ESD recovery, timer = %d, retry = %d\n", timer, esd_retry);
-		/* do esd recovery, reload fw */
-		nvt_update_firmware(ts->boot_update_firmware_name);
-		mutex_unlock(&ts->lock);
-		/* update interrupt timer */
+		if (!irq_storm && !touch_stuck &&
+		    (atomic_read(&active_fingers) == 0) &&
+		    (timer >= 2000) &&
+		    time_after_eq(jiffies, last_diff_check_jiffies + diff_cooldown)) {
+			last_diff_check_jiffies = jiffies;
+			diff_drift = nvt_check_diff_negative_drift();
+		}
+
+		if (irq_storm || touch_stuck || diff_drift) {
+			NVT_ERR("ESD recovery triggered (timer=%d, storm=%d/%d, touch_stuck=%d, diff_drift=%d, retry=%d)\n",
+				timer, irq_storm, empty_irqs, touch_stuck, diff_drift, esd_retry);
+			nvt_release_all_fingers();
+#if NVT_TOUCH_WDT_RECOVERY
+			if (nvt_wdt_recovery_wq && !atomic_xchg(&wdt_recovery_pending, 1))
+				queue_work(nvt_wdt_recovery_wq, &nvt_wdt_recovery_work);
+#else
+			nvt_hw_reset_pulse();
+			if (!nvt_update_firmware(ts->boot_update_firmware_name))
+				nvt_check_fw_reset_state(RESET_STATE_REK);
+#endif
+			esd_retry++;
+		}
 		irq_timer = jiffies;
-		/* update esd_retry counter */
-		esd_retry++;
+		mutex_unlock(&ts->lock);
 	}
 
 	queue_delayed_work(nvt_esd_check_wq, &nvt_esd_check_work,
@@ -1295,28 +1415,79 @@ static void nvt_esd_check_func(struct work_struct *work)
 
 #if NVT_TOUCH_WDT_RECOVERY
 static uint8_t recovery_cnt = 0;
+static uint8_t spi_err_cnt = 0;
+static unsigned long last_wdt_recovery_jiffies;
+
+static void nvt_wdt_recovery_work_func(struct work_struct *work)
+{
+	int32_t ret;
+
+	if (!bTouchIsAwake)
+		goto out;
+
+	mutex_lock(&ts->lock);
+
+	if (!bTouchIsAwake) {
+		mutex_unlock(&ts->lock);
+		goto out;
+	}
+
+	if (time_before(jiffies, last_wdt_recovery_jiffies + msecs_to_jiffies(2000))) {
+		NVT_LOG("WDT recovery rate-limited, skipping\n");
+		mutex_unlock(&ts->lock);
+		goto out;
+	}
+
+	nvt_release_all_fingers();
+	nvt_hw_reset_pulse();
+
+	ret = nvt_update_firmware(ts->boot_update_firmware_name);
+	if (ret) {
+		NVT_ERR("WDT async firmware recovery failed (%d)\n", ret);
+		mutex_unlock(&ts->lock);
+		goto out;
+	}
+
+	ret = nvt_check_fw_reset_state(RESET_STATE_REK);
+	if (ret) {
+		NVT_ERR("WDT async reset-state check failed (%d)\n", ret);
+		mutex_unlock(&ts->lock);
+		goto out;
+	}
+
+	last_wdt_recovery_jiffies = jiffies;
+	NVT_LOG("WDT async firmware recovery completed successfully\n");
+	mutex_unlock(&ts->lock);
+
+out:
+	atomic_set(&wdt_recovery_pending, 0);
+}
+
 static uint8_t nvt_wdt_fw_recovery(uint8_t *point_data)
 {
-   uint32_t recovery_cnt_max = 10;
-   uint8_t recovery_enable = false;
-   uint8_t i = 0;
+	uint32_t recovery_cnt_max = 2;
+	uint8_t recovery_enable = false;
+	uint8_t i = 0;
 
-   recovery_cnt++;
+	recovery_cnt++;
 
-   /* check pattern */
-   for (i=1 ; i<7 ; i++) {
-       if ((point_data[i] != 0xFD) && (point_data[i] != 0xFE)) {
-           recovery_cnt = 0;
-           break;
-       }
-   }
+	/* check pattern */
+	for (i = 1; i < 7; i++) {
+		if ((point_data[i] != 0xFD) && (point_data[i] != 0xFE)) {
+			recovery_cnt = 0;
+			break;
+		}
+	}
 
-   if (recovery_cnt > recovery_cnt_max){
-       recovery_enable = true;
-       recovery_cnt = 0;
-   }
+	if (recovery_cnt == 1)
+		nvt_release_all_fingers();
 
-   return recovery_enable;
+	if (recovery_cnt > recovery_cnt_max) {
+		recovery_enable = true;
+		recovery_cnt = 0;
+	}
+
+	return recovery_enable;
 }
 
 static void nvt_release_all_fingers(void)
@@ -1335,6 +1506,7 @@ static void nvt_release_all_fingers(void)
 #endif
 	input_report_key(ts->input_dev, BTN_TOUCH, 0);
 	input_sync(ts->input_dev);
+	atomic_set(&active_fingers, 0);
 }
 #endif	/* #if NVT_TOUCH_WDT_RECOVERY */
 
@@ -1377,42 +1549,48 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 	ret = CTP_SPI_READ(ts->client, point_data, POINT_DATA_LEN + 1);
 	if (unlikely(ret < 0)) {
 		NVT_ERR("CTP_SPI_READ failed.(%d)\n", ret);
+#if NVT_TOUCH_WDT_RECOVERY
+		nvt_release_all_fingers();
+		if (++spi_err_cnt >= 3) {
+			spi_err_cnt = 0;
+			NVT_ERR("SPI consecutive errors, scheduling async recovery\n");
+			if (nvt_wdt_recovery_wq && !atomic_xchg(&wdt_recovery_pending, 1))
+				queue_work(nvt_wdt_recovery_wq, &nvt_wdt_recovery_work);
+		}
+#endif
 		goto XFER_ERROR;
 	}
+#if NVT_TOUCH_WDT_RECOVERY
+	spi_err_cnt = 0;
+#endif
 
 #if NVT_TOUCH_WDT_RECOVERY
 	/* Recover only after the controller reports the WDT pattern. */
 	if (nvt_wdt_fw_recovery(point_data)) {
-		NVT_ERR("WDT pattern detected, releasing touch slots and reloading firmware\n");
+		NVT_ERR("WDT pattern detected, scheduling async recovery\n");
 		nvt_release_all_fingers();
-
-		ret = nvt_update_firmware(ts->boot_update_firmware_name);
-		if (ret) {
-			NVT_ERR("WDT firmware recovery failed (%d)\n", ret);
-			goto XFER_ERROR;
-		}
-
-		ret = nvt_check_fw_reset_state(RESET_STATE_REK);
-		if (ret) {
-			NVT_ERR("WDT firmware recovery reset-state check failed (%d)\n", ret);
-			goto XFER_ERROR;
-		}
-
-		NVT_LOG("WDT firmware recovery completed successfully\n");
+		if (nvt_wdt_recovery_wq && !atomic_xchg(&wdt_recovery_pending, 1))
+			queue_work(nvt_wdt_recovery_wq, &nvt_wdt_recovery_work);
 		goto XFER_ERROR;
 	}
 #endif /* #if NVT_TOUCH_WDT_RECOVERY */
 
 #if NVT_TOUCH_ESD_PROTECT
-	/* ESD protect by FW handshake */
+	/* ESD protect by FW handshake (0x77) */
 	if (nvt_fw_recovery(point_data)) {
+		NVT_ERR("ESD 0x77 handshake detected, scheduling async recovery\n");
+		nvt_release_all_fingers();
 		nvt_esd_check_enable(true);
+#if NVT_TOUCH_WDT_RECOVERY
+		if (nvt_wdt_recovery_wq && !atomic_xchg(&wdt_recovery_pending, 1))
+			queue_work(nvt_wdt_recovery_wq, &nvt_wdt_recovery_work);
+#endif
 		goto XFER_ERROR;
 	}
 #endif /* #if NVT_TOUCH_ESD_PROTECT */
 
 #if WAKEUP_GESTURE
-	if (likely(bTouchIsAwake == 0)) {
+	if (unlikely(bTouchIsAwake == 0)) {
 		input_id = (uint8_t)(point_data[1] >> 3);
 		nvt_ts_wakeup_gesture_report(input_id, point_data);
 		mutex_unlock(&ts->lock);
@@ -1472,6 +1650,14 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 		input_mt_sync(ts->input_dev);
 	}
 #endif /* MT_PROTOCOL_B */
+
+#if NVT_TOUCH_ESD_PROTECT
+	atomic_set(&active_fingers, finger_cnt);
+	if (finger_cnt > 0)
+		atomic_set(&irq_empty_cnt, 0);
+	else
+		atomic_inc(&irq_empty_cnt);
+#endif
 
 #if TOUCH_KEY_NUM > 0
 	if (point_data[61] == 0xF8) {
@@ -1963,7 +2149,10 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 	nvt_eng_reset();
 
 #if NVT_TOUCH_SUPPORT_HW_RST
+	gpio_set_value(ts->reset_gpio, 0);
+	usleep_range(1000, 1200);
 	gpio_set_value(ts->reset_gpio, 1);
+	usleep_range(10000, 11000);
 #endif
 
 	// need 10ms delay after POR(power on reset)
@@ -2086,6 +2275,7 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 		ret = -ENOMEM;
 		goto err_create_nvt_esd_check_wq_failed;
 	}
+	nvt_esd_check_enable(true);
 	queue_delayed_work(nvt_esd_check_wq, &nvt_esd_check_work,
 			msecs_to_jiffies(NVT_TOUCH_ESD_CHECK_PERIOD));
 #endif /* #if NVT_TOUCH_ESD_PROTECT */
@@ -2179,6 +2369,18 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 	}
 #endif
 
+#if NVT_TOUCH_WDT_RECOVERY
+	nvt_wdt_recovery_wq = alloc_workqueue("nvt_wdt_recovery_wq",
+					      WQ_UNBOUND | WQ_MEM_RECLAIM, 1);
+	if (!nvt_wdt_recovery_wq) {
+		NVT_ERR("nvt_wdt_recovery_wq create failed\n");
+		ret = -ENOMEM;
+		goto err_create_nvt_fwu_wq_failed;
+	}
+	INIT_WORK(&nvt_wdt_recovery_work, nvt_wdt_recovery_work_func);
+	last_wdt_recovery_jiffies = jiffies - msecs_to_jiffies(2000);
+#endif
+
 	bTouchIsAwake = 1;
 	NVT_LOG("end\n");
 
@@ -2258,6 +2460,14 @@ err_create_nvt_esd_check_wq_failed:
 	}
 err_create_nvt_fwu_wq_failed:
 #endif
+#if NVT_TOUCH_WDT_RECOVERY
+	if (nvt_wdt_recovery_wq) {
+		cancel_work_sync(&nvt_wdt_recovery_work);
+		destroy_workqueue(nvt_wdt_recovery_wq);
+		nvt_wdt_recovery_wq = NULL;
+	}
+#endif
+
 #if WAKEUP_GESTURE
 	device_init_wakeup(&ts->input_dev->dev, 0);
 #endif
@@ -2362,6 +2572,14 @@ static int32_t nvt_ts_remove(struct spi_device *client)
 	device_init_wakeup(&ts->input_dev->dev, 0);
 #endif
 
+#if NVT_TOUCH_WDT_RECOVERY
+	if (nvt_wdt_recovery_wq) {
+		cancel_work_sync(&nvt_wdt_recovery_work);
+		destroy_workqueue(nvt_wdt_recovery_wq);
+		nvt_wdt_recovery_wq = NULL;
+	}
+#endif
+
 	nvt_irq_enable(false);
 	free_irq(client->irq, ts);
 
@@ -2446,6 +2664,14 @@ static void nvt_ts_shutdown(struct spi_device *client)
 	}
 #endif
 
+#if NVT_TOUCH_WDT_RECOVERY
+	if (nvt_wdt_recovery_wq) {
+		cancel_work_sync(&nvt_wdt_recovery_work);
+		destroy_workqueue(nvt_wdt_recovery_wq);
+		nvt_wdt_recovery_wq = NULL;
+	}
+#endif
+
 #if WAKEUP_GESTURE
 	device_init_wakeup(&ts->input_dev->dev, 0);
 #endif
@@ -2494,6 +2720,11 @@ static int32_t nvt_ts_suspend(struct device *dev)
 	cancel_delayed_work_sync(&nvt_esd_check_work);
 	nvt_esd_check_enable(false);
 #endif /* #if NVT_TOUCH_ESD_PROTECT */
+
+#if NVT_TOUCH_WDT_RECOVERY
+	if (nvt_wdt_recovery_wq)
+		cancel_work_sync(&nvt_wdt_recovery_work);
+#endif
 
 	mutex_lock(&ts->lock);
 
@@ -2606,7 +2837,7 @@ static int32_t nvt_ts_resume(struct device *dev)
 #endif
 
 #if NVT_TOUCH_ESD_PROTECT
-	nvt_esd_check_enable(false);
+	nvt_esd_check_enable(true);
 	queue_delayed_work(nvt_esd_check_wq, &nvt_esd_check_work,
 			msecs_to_jiffies(NVT_TOUCH_ESD_CHECK_PERIOD));
 #endif /* #if NVT_TOUCH_ESD_PROTECT */
