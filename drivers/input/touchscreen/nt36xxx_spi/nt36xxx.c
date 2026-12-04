@@ -1243,7 +1243,37 @@ static void nvt_gpio_deconfig(struct nvt_ts_data *ts)
 #endif
 }
 
+#if NVT_TOUCH_WDT_RECOVERY
+static struct work_struct nvt_wdt_recovery_work;
+static struct workqueue_struct *nvt_wdt_recovery_wq;
+static atomic_t wdt_recovery_pending = ATOMIC_INIT(0);
+#endif
+static atomic_t active_fingers = ATOMIC_INIT(0);
+static atomic_t diff_check_just_done = ATOMIC_INIT(0);
+static unsigned long last_touch_jiffies;
+static uint8_t diff_drift_streak = 0;
+#if NVT_TOUCH_WDT_RECOVERY
+static uint8_t recovery_cnt = 0;
+static uint8_t spi_err_cnt = 0;
+#endif
+static void nvt_release_all_fingers(void);
+
+static void nvt_hw_reset_pulse(void)
+{
+#if NVT_TOUCH_SUPPORT_HW_RST
+	if (gpio_is_valid(ts->reset_gpio)) {
+		gpio_set_value(ts->reset_gpio, 0);
+		usleep_range(2000, 2500);
+		gpio_set_value(ts->reset_gpio, 1);
+		usleep_range(10000, 11000);
+		if (gpio_get_value(ts->reset_gpio) == 0)
+			NVT_ERR("reset_gpio failed to return high after pulse!\n");
+	}
+#endif
+}
+
 #if NVT_TOUCH_ESD_PROTECT
+static atomic_t irq_empty_cnt = ATOMIC_INIT(0);
 void nvt_esd_check_enable(uint8_t enable)
 {
 	/* update interrupt timer */
@@ -1270,67 +1300,74 @@ static uint8_t nvt_fw_recovery(uint8_t *point_data)
 	return detected;
 }
 
-#if NVT_TOUCH_WDT_RECOVERY
-static struct work_struct nvt_wdt_recovery_work;
-static struct workqueue_struct *nvt_wdt_recovery_wq;
-static atomic_t wdt_recovery_pending = ATOMIC_INIT(0);
-#endif
-static atomic_t irq_empty_cnt = ATOMIC_INIT(0);
-static atomic_t active_fingers = ATOMIC_INIT(0);
-static unsigned long last_diff_check_jiffies;
-static uint8_t diff_drift_streak = 0;
-static void nvt_release_all_fingers(void);
 
-static void nvt_hw_reset_pulse(void)
+
+static void nvt_esd_check_func(struct work_struct *work)
 {
-#if NVT_TOUCH_SUPPORT_HW_RST
-	if (gpio_is_valid(ts->reset_gpio)) {
-		gpio_set_value(ts->reset_gpio, 0);
-		usleep_range(2000, 2500);
-		gpio_set_value(ts->reset_gpio, 1);
-		usleep_range(10000, 11000);
-		if (gpio_get_value(ts->reset_gpio) == 0)
-			NVT_ERR("reset_gpio failed to return high after pulse!\n");
-	}
-#endif
-}
+	unsigned int timer = jiffies_to_msecs(jiffies - irq_timer);
+	int empty_irqs = atomic_xchg(&irq_empty_cnt, 0);
+	bool irq_storm = (empty_irqs > 450);
+	bool touch_stuck = (timer > NVT_TOUCH_ESD_CHECK_PERIOD) && (atomic_read(&active_fingers) > 0);
 
+	if (esd_check && bTouchIsAwake && ((timer > NVT_TOUCH_ESD_CHECK_PERIOD) || irq_storm)) {
+		mutex_lock(&ts->lock);
+		if (irq_storm || touch_stuck) {
+			NVT_ERR("ESD recovery triggered (timer=%d, storm=%d/%d, touch_stuck=%d, retry=%d)
+",
+				timer, irq_storm, empty_irqs, touch_stuck, esd_retry);
+			nvt_release_all_fingers();
 #if NVT_TOUCH_WDT_RECOVERY
-
+			if (nvt_wdt_recovery_wq && !atomic_xchg(&wdt_recovery_pending, 1))
+				queue_work(nvt_wdt_recovery_wq, &nvt_wdt_recovery_work);
 #endif
+			esd_retry++;
+		}
+		irq_timer = jiffies;
+		mutex_unlock(&ts->lock);
+	}
 
-#if NVT_TOUCH_EXT_PROC
+	queue_delayed_work(nvt_esd_check_wq, &nvt_esd_check_work,
+			msecs_to_jiffies(NVT_TOUCH_ESD_CHECK_PERIOD));
+}
+#endif /* #if NVT_TOUCH_ESD_PROTECT */
+
+#if NVT_TOUCH_DIFF_CHECK
 #ifndef TEST_MODE_2
-#define TEST_MODE_2 0x7F
+#define TEST_MODE_2 0x22
 #endif
 #ifndef NORMAL_MODE
 #define NORMAL_MODE 0x00
 #endif
 static int32_t nvt_diff_buf[1024];
+static struct delayed_work nvt_diff_check_work;
+static struct workqueue_struct *nvt_diff_check_wq;
 extern void nvt_change_mode(uint8_t mode);
 extern uint8_t nvt_get_fw_pipe(void);
 extern void nvt_read_mdata(uint32_t xdata_addr, uint32_t xdata_btn_addr);
 extern void nvt_get_mdata(int32_t *buf, uint8_t *m_x_num, uint8_t *m_y_num);
 
-static bool nvt_check_diff_negative_drift(void)
+static bool nvt_check_diff_drift(void)
 {
 	int total = ts->x_num * ts->y_num;
-	int i, below14 = 0, below21 = 0;
+	int i, pos45 = 0, neg15 = 0;
 	int64_t sum = 0;
-	int32_t min_val = 0, avg_val = 0;
+	int32_t min_val = 0, max_val = 0, avg_val = 0;
 	uint8_t x_num = 0, y_num = 0;
+	bool drift = false;
 
 	if (total <= 0 || total > 1024)
 		return false;
 
+	nvt_irq_enable(false);
+
 	if (nvt_clear_fw_status())
-		return false;
+		goto out_irq;
 
 	nvt_change_mode(TEST_MODE_2);
 
 	if (nvt_check_fw_status()) {
 		nvt_change_mode(NORMAL_MODE);
-		return false;
+		goto out_irq;
 	}
 
 	if (nvt_get_fw_pipe() == 0)
@@ -1346,76 +1383,71 @@ static bool nvt_check_diff_negative_drift(void)
 		sum += v;
 		if (v < min_val)
 			min_val = v;
-		if (v <= -14)
-			below14++;
-		if (v <= -21)
-			below21++;
+		if (v > max_val)
+			max_val = v;
+		if (v >= 45)
+			pos45++;
+		if (v <= -15)
+			neg15++;
 	}
 
 	avg_val = (int32_t)div_s64(sum, total);
 
-	if ((avg_val <= -9) || (below14 >= 75) || (below21 >= 12)) {
+	if ((pos45 * 4 >= total * 3) || (avg_val >= 48) ||
+	    (neg15 * 10 >= total) || (avg_val <= -6)) {
 		diff_drift_streak++;
-		NVT_ERR("DIFF negative drift detected (avg=%d, min=%d, below14=%d, below21=%d, streak=%d), triggering recovery\n",
-			avg_val, min_val, below14, below21, diff_drift_streak);
-		return true;
+		NVT_ERR("nvt: DIFF drift detected (avg=%d, min=%d, max=%d, pos45=%d/%d, neg15=%d/%d, streak=%d), immediate recovery\n",
+			avg_val, min_val, max_val, pos45, total, neg15, total, diff_drift_streak);
+		drift = true;
+	} else {
+		NVT_LOG("nvt: DIFF idle check ok (avg=%d, min=%d, max=%d, pos45=%d/%d, neg15=%d/%d)\n",
+			avg_val, min_val, max_val, pos45, total, neg15, total);
+		diff_drift_streak = 0;
 	}
 
-	NVT_LOG("DIFF idle check ok (avg=%d, min=%d, below14=%d, below21=%d)\n",
-		avg_val, min_val, below14, below21);
-	diff_drift_streak = 0;
-	return false;
-}
-#else
-static inline bool nvt_check_diff_negative_drift(void) { return false; }
+out_irq:
+	nvt_irq_enable(true);
+#if NVT_TOUCH_WDT_RECOVERY
+	recovery_cnt = 0;
+	spi_err_cnt = 0;
 #endif
+	atomic_set(&diff_check_just_done, 1);
+	return drift;
+}
 
-static void nvt_esd_check_func(struct work_struct *work)
+static void nvt_diff_check_func(struct work_struct *work)
 {
-	unsigned int timer = jiffies_to_msecs(jiffies - irq_timer);
-	int empty_irqs = atomic_xchg(&irq_empty_cnt, 0);
-	bool irq_storm = (empty_irqs > 450);
-	bool touch_stuck = (timer > NVT_TOUCH_ESD_CHECK_PERIOD) && (atomic_read(&active_fingers) > 0);
+	unsigned long next_delay = msecs_to_jiffies(4000);
 
-	if (esd_check && bTouchIsAwake && ((timer > NVT_TOUCH_ESD_CHECK_PERIOD) || irq_storm)) {
-		bool diff_drift = false;
-		unsigned long diff_cooldown = (diff_drift_streak >= 2) ? msecs_to_jiffies(15000) : msecs_to_jiffies(4000);
+	if (!bTouchIsAwake)
+		return;
 
-		mutex_lock(&ts->lock);
-		if (!irq_storm && !touch_stuck &&
-		    (atomic_read(&active_fingers) == 0) &&
-		    (timer >= 2000) &&
-		    time_after_eq(jiffies, last_diff_check_jiffies + diff_cooldown)) {
-			last_diff_check_jiffies = jiffies;
-			diff_drift = nvt_check_diff_negative_drift();
-		}
+	if ((atomic_read(&active_fingers) > 0) ||
+	    time_before(jiffies, READ_ONCE(last_touch_jiffies) + msecs_to_jiffies(1500))) {
+		queue_delayed_work(nvt_diff_check_wq, &nvt_diff_check_work, msecs_to_jiffies(500));
+		return;
+	}
 
-		if (irq_storm || touch_stuck || diff_drift) {
-			NVT_ERR("ESD recovery triggered (timer=%d, storm=%d/%d, touch_stuck=%d, diff_drift=%d, retry=%d)\n",
-				timer, irq_storm, empty_irqs, touch_stuck, diff_drift, esd_retry);
+	mutex_lock(&ts->lock);
+	if (bTouchIsAwake && (atomic_read(&active_fingers) == 0) &&
+	    time_after_eq(jiffies, READ_ONCE(last_touch_jiffies) + msecs_to_jiffies(1500))) {
+		if (nvt_check_diff_drift()) {
 			nvt_release_all_fingers();
 #if NVT_TOUCH_WDT_RECOVERY
 			if (nvt_wdt_recovery_wq && !atomic_xchg(&wdt_recovery_pending, 1))
 				queue_work(nvt_wdt_recovery_wq, &nvt_wdt_recovery_work);
-#else
-			nvt_hw_reset_pulse();
-			if (!nvt_update_firmware(ts->boot_update_firmware_name))
-				nvt_check_fw_reset_state(RESET_STATE_REK);
 #endif
-			esd_retry++;
+			next_delay = (diff_drift_streak >= 2) ? msecs_to_jiffies(12000) : msecs_to_jiffies(8000);
 		}
-		irq_timer = jiffies;
-		mutex_unlock(&ts->lock);
 	}
+	mutex_unlock(&ts->lock);
 
-	queue_delayed_work(nvt_esd_check_wq, &nvt_esd_check_work,
-			msecs_to_jiffies(NVT_TOUCH_ESD_CHECK_PERIOD));
+	if (bTouchIsAwake && nvt_diff_check_wq)
+		queue_delayed_work(nvt_diff_check_wq, &nvt_diff_check_work, next_delay);
 }
-#endif /* #if NVT_TOUCH_ESD_PROTECT */
+#endif /* #if NVT_TOUCH_DIFF_CHECK */
 
 #if NVT_TOUCH_WDT_RECOVERY
-static uint8_t recovery_cnt = 0;
-static uint8_t spi_err_cnt = 0;
 static unsigned long last_wdt_recovery_jiffies;
 
 static void nvt_wdt_recovery_work_func(struct work_struct *work)
@@ -1442,21 +1474,21 @@ static void nvt_wdt_recovery_work_func(struct work_struct *work)
 	nvt_hw_reset_pulse();
 
 	ret = nvt_update_firmware(ts->boot_update_firmware_name);
+	last_wdt_recovery_jiffies = jiffies;
 	if (ret) {
-		NVT_ERR("WDT async firmware recovery failed (%d)\n", ret);
+		NVT_ERR("nvt: WDT async firmware recovery failed (%d)\n", ret);
 		mutex_unlock(&ts->lock);
 		goto out;
 	}
 
 	ret = nvt_check_fw_reset_state(RESET_STATE_REK);
 	if (ret) {
-		NVT_ERR("WDT async reset-state check failed (%d)\n", ret);
+		NVT_ERR("nvt: WDT async reset-state check failed (%d)\n", ret);
 		mutex_unlock(&ts->lock);
 		goto out;
 	}
 
-	last_wdt_recovery_jiffies = jiffies;
-	NVT_LOG("WDT async firmware recovery completed successfully\n");
+	NVT_LOG("nvt: WDT async firmware recovery completed successfully\n");
 	mutex_unlock(&ts->lock);
 
 out:
@@ -1564,6 +1596,11 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 	spi_err_cnt = 0;
 #endif
 
+#if NVT_TOUCH_DIFF_CHECK
+	if (atomic_xchg(&diff_check_just_done, 0))
+		goto XFER_ERROR;
+#endif
+
 #if NVT_TOUCH_WDT_RECOVERY
 	/* Recover only after the controller reports the WDT pattern. */
 	if (nvt_wdt_fw_recovery(point_data)) {
@@ -1651,8 +1688,10 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 	}
 #endif /* MT_PROTOCOL_B */
 
-#if NVT_TOUCH_ESD_PROTECT
 	atomic_set(&active_fingers, finger_cnt);
+	if (finger_cnt > 0)
+		WRITE_ONCE(last_touch_jiffies, jiffies);
+#if NVT_TOUCH_ESD_PROTECT
 	if (finger_cnt > 0)
 		atomic_set(&irq_empty_cnt, 0);
 	else
@@ -2266,7 +2305,15 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 	queue_delayed_work(nvt_fwu_wq, &ts->nvt_fwu_work, msecs_to_jiffies(5000));
 #endif
 
-	NVT_LOG("NVT_TOUCH_ESD_PROTECT is %d\n", NVT_TOUCH_ESD_PROTECT);
+	NVT_LOG("NVT_TOUCH_ESD_PROTECT is %d, NVT_TOUCH_DIFF_CHECK is %d\n", NVT_TOUCH_ESD_PROTECT, NVT_TOUCH_DIFF_CHECK);
+#if NVT_TOUCH_DIFF_CHECK
+	INIT_DELAYED_WORK(&nvt_diff_check_work, nvt_diff_check_func);
+	nvt_diff_check_wq = alloc_workqueue("nvt_diff_check_wq", WQ_MEM_RECLAIM, 1);
+	if (nvt_diff_check_wq) {
+		last_touch_jiffies = jiffies;
+		queue_delayed_work(nvt_diff_check_wq, &nvt_diff_check_work, msecs_to_jiffies(3000));
+	}
+#endif
 #if NVT_TOUCH_ESD_PROTECT
 	INIT_DELAYED_WORK(&nvt_esd_check_work, nvt_esd_check_func);
 	nvt_esd_check_wq = alloc_workqueue("nvt_esd_check_wq", WQ_MEM_RECLAIM, 1);
@@ -2444,6 +2491,13 @@ err_extra_proc_init_failed:
 nvt_flash_proc_deinit();
 err_flash_proc_init_failed:
 #endif
+#if NVT_TOUCH_DIFF_CHECK
+	if (nvt_diff_check_wq) {
+		cancel_delayed_work_sync(&nvt_diff_check_work);
+		destroy_workqueue(nvt_diff_check_wq);
+		nvt_diff_check_wq = NULL;
+	}
+#endif
 #if NVT_TOUCH_ESD_PROTECT
 	if (nvt_esd_check_wq) {
 		cancel_delayed_work_sync(&nvt_esd_check_work);
@@ -2551,6 +2605,13 @@ static int32_t nvt_ts_remove(struct spi_device *client)
 	nvt_flash_proc_deinit();
 #endif
 
+#if NVT_TOUCH_DIFF_CHECK
+	if (nvt_diff_check_wq) {
+		cancel_delayed_work_sync(&nvt_diff_check_work);
+		destroy_workqueue(nvt_diff_check_wq);
+		nvt_diff_check_wq = NULL;
+	}
+#endif
 #if NVT_TOUCH_ESD_PROTECT
 	if (nvt_esd_check_wq) {
 		cancel_delayed_work_sync(&nvt_esd_check_work);
@@ -2647,6 +2708,13 @@ static void nvt_ts_shutdown(struct spi_device *client)
 	nvt_flash_proc_deinit();
 #endif
 
+#if NVT_TOUCH_DIFF_CHECK
+	if (nvt_diff_check_wq) {
+		cancel_delayed_work_sync(&nvt_diff_check_work);
+		destroy_workqueue(nvt_diff_check_wq);
+		nvt_diff_check_wq = NULL;
+	}
+#endif
 #if NVT_TOUCH_ESD_PROTECT
 	if (nvt_esd_check_wq) {
 		cancel_delayed_work_sync(&nvt_esd_check_work);
@@ -2715,6 +2783,10 @@ static int32_t nvt_ts_suspend(struct device *dev)
 	nvt_irq_enable(false);
 #endif
 
+#if NVT_TOUCH_DIFF_CHECK
+	if (nvt_diff_check_wq)
+		cancel_delayed_work_sync(&nvt_diff_check_work);
+#endif
 #if NVT_TOUCH_ESD_PROTECT
 	NVT_LOG("cancel delayed work sync\n");
 	cancel_delayed_work_sync(&nvt_esd_check_work);
@@ -2836,6 +2908,12 @@ static int32_t nvt_ts_resume(struct device *dev)
 	nvt_irq_enable(true);
 #endif
 
+#if NVT_TOUCH_DIFF_CHECK
+	if (nvt_diff_check_wq) {
+		last_touch_jiffies = jiffies;
+		queue_delayed_work(nvt_diff_check_wq, &nvt_diff_check_work, msecs_to_jiffies(3000));
+	}
+#endif
 #if NVT_TOUCH_ESD_PROTECT
 	nvt_esd_check_enable(true);
 	queue_delayed_work(nvt_esd_check_wq, &nvt_esd_check_work,
