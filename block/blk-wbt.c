@@ -729,7 +729,7 @@ u64 wbt_default_latency_nsec(struct request_queue *q)
 	 * for rotational storage.
 	 */
 	if (blk_queue_nonrot(q))
-		return 2000000ULL;
+		return 10000000ULL;
 	else
 		return 75000000ULL;
 }
