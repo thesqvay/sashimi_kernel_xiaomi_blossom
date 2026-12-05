@@ -1210,7 +1210,6 @@ static int nvt_gpio_config(struct nvt_ts_data *ts)
 err_request_irq_gpio:
 #if NVT_TOUCH_SUPPORT_HW_RST
 	gpio_free(ts->reset_gpio);
-err_request_reset_gpio:
 #endif
 	return ret;
 }
@@ -1236,6 +1235,7 @@ static void nvt_gpio_deconfig(struct nvt_ts_data *ts)
 static struct work_struct nvt_wdt_recovery_work;
 static struct workqueue_struct *nvt_wdt_recovery_wq;
 static atomic_t wdt_recovery_pending = ATOMIC_INIT(0);
+static unsigned long last_wdt_recovery_jiffies;
 #endif
 static atomic_t active_fingers = ATOMIC_INIT(0);
 static atomic_t diff_check_in_progress = ATOMIC_INIT(0);
@@ -1571,8 +1571,6 @@ static void nvt_diff_check_func(struct work_struct *work)
 #endif /* #if NVT_TOUCH_DIFF_CHECK */
 
 #if NVT_TOUCH_WDT_RECOVERY
-static unsigned long last_wdt_recovery_jiffies;
-
 static void nvt_wdt_recovery_work_func(struct work_struct *work)
 {
 	int32_t ret;
