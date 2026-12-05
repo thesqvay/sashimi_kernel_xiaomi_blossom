@@ -310,7 +310,7 @@ jobs:
 
           make -j"$(nproc)" O=out ARCH="$ARCH" "${TC[@]}" \
             KCFLAGS="$FILTERED_KCFLAGS" \
-            Image.gz-dtb
+            Image.gz-dtb dtbs
 
           ccache -s
 
@@ -482,6 +482,10 @@ jobs:
 
           git clone --depth=1 -b nadeko https://github.com/dre698/AnyKernel3.git anykernel
           cp "$IMAGE" anykernel/Image.gz-dtb
+          find "out/arch/$KERNEL_ARCH/boot/dts/mediatek" -name '*.dtb' -exec cat {} + > anykernel/dtb
+          test -s anykernel/dtb
+          cp anykernel/dtb ./dtb
+          ls -lh anykernel/dtb
           cd anykernel
           rm -f zImage Image Image.gz
           rm -rf .git .github README.md
@@ -509,7 +513,7 @@ jobs:
           write_boot;
           EOF
 
-          zip -r9 "../Sashimi-$BUILD_TAG-$(date -u +%y%m%d-%H%M).zip" .
+          zip -r9 "../Sashimi-$BUILD_TAG-${{ github.run_number }}-$(date -u +%y%m%d-%H%M).zip" .
 
       - name: Upload
         if: always()
@@ -518,6 +522,7 @@ jobs:
           name: Sashimi-${{ env.BUILD_TAG }}-${{ github.run_number }}
           path: |
             Sashimi-*.zip
+            dtb
             report.txt
             build.log
             out/.config
