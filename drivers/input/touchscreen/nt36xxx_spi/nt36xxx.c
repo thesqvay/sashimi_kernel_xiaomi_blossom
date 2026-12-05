@@ -1290,6 +1290,7 @@ static uint8_t recovery_cnt = 0;
 static uint8_t spi_err_cnt = 0;
 #endif
 static void nvt_release_all_fingers(void);
+static irqreturn_t nvt_ts_work_func(int irq, void *data);
 
 static void nvt_hw_reset_pulse(void)
 {
