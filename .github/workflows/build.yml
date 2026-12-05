@@ -10,7 +10,7 @@ env:
   KERNEL_DEFCONFIG: blossom_defconfig
   CLANG_DIR: /tmp/proton-clang
   CCACHE_DIR: /home/runner/.ccache
-  OPT_FLAGS: -fno-plt
+  OPT_FLAGS:
   REMOVE_FLAGS:
   LINK_FLAGS: --lto-O3
   WARN_FLAGS: -Wno-unknown-warning-option -Wno-error=implicit-function-declaration -Wno-error=implicit-int -Wno-error=int-conversion -Wno-error=incompatible-function-pointer-types

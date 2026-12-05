@@ -770,6 +770,18 @@ KBUILD_CFLAGS += $(call cc-disable-warning, format-invalid-specifier)
 KBUILD_CFLAGS += $(call cc-disable-warning, gnu)
 # Quiet clang warning: comparison of unsigned expression < 0 is always false
 KBUILD_CFLAGS += $(call cc-disable-warning, tautological-compare)
+KBUILD_CFLAGS += $(call cc-option,-mllvm -polly,)
+KBUILD_CFLAGS += $(call cc-option,-mllvm -polly-run-dce,)
+KBUILD_CFLAGS += $(call cc-option,-mllvm -polly-run-inliner,)
+KBUILD_CFLAGS += $(call cc-option,-mllvm -polly-ast-use-context,)
+KBUILD_CFLAGS += $(call cc-option,-mllvm -polly-detect-keep-going,)
+KBUILD_CFLAGS += $(call cc-option,-mllvm -polly-vectorizer=none,)
+KBUILD_LDFLAGS += $(call ld-option,-mllvm -polly,)
+KBUILD_LDFLAGS += $(call ld-option,-mllvm -polly-run-dce,)
+KBUILD_LDFLAGS += $(call ld-option,-mllvm -polly-run-inliner,)
+KBUILD_LDFLAGS += $(call ld-option,-mllvm -polly-ast-use-context,)
+KBUILD_LDFLAGS += $(call ld-option,-mllvm -polly-detect-keep-going,)
+KBUILD_LDFLAGS += $(call ld-option,-mllvm -polly-vectorizer=none,)
 KBUILD_CFLAGS += $(call cc-option, -fcatch-undefined-behavior)
 endif
 
