@@ -1243,6 +1243,9 @@ static uint8_t diff_drift_streak = 0;
 #if NVT_TOUCH_DIFF_CHECK
 static bool diff_check_enable = true;
 
+static struct delayed_work nvt_diff_check_work;
+static struct workqueue_struct *nvt_diff_check_wq;
+
 static int nvt_diff_check_enable_set(const char *val, const struct kernel_param *kp)
 {
 	int ret = param_set_bool(val, kp);
@@ -1360,8 +1363,6 @@ static void nvt_esd_check_func(struct work_struct *work)
 #endif
 static int32_t nvt_diff_buf[1024];
 static int32_t nvt_base_buf[1024];
-static struct delayed_work nvt_diff_check_work;
-static struct workqueue_struct *nvt_diff_check_wq;
 static uint8_t diff_recovery_fail_cnt = 0;
 extern void nvt_change_mode(uint8_t mode);
 extern uint8_t nvt_get_fw_pipe(void);
