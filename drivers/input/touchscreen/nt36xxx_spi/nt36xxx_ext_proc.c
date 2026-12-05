@@ -128,109 +128,84 @@ Description:
 return:
 	n.a.
 *******************************************************/
-void nvt_read_mdata(uint32_t xdata_addr, uint32_t xdata_btn_addr)
+int32_t nvt_read_mdata(uint32_t xdata_addr, uint32_t xdata_btn_addr)
 {
-	int32_t i = 0;
-	int32_t j = 0;
-	int32_t k = 0;
+	int32_t i = 0, j = 0, k = 0, ret = 0;
 	uint8_t buf[SPI_TANSFER_LENGTH + 1] = {0};
-	uint32_t head_addr = 0;
-	int32_t dummy_len = 0;
-	int32_t data_len = 0;
-	int32_t residual_len = 0;
+	uint32_t head_addr = xdata_addr - (xdata_addr % XDATA_SECTOR_SIZE);
+	int32_t dummy_len = xdata_addr - head_addr;
+	int32_t data_len = ts->x_num * ts->y_num * 2;
+	int32_t residual_len = (head_addr + dummy_len + data_len) % XDATA_SECTOR_SIZE;
 
-	//---set xdata sector address & length---
-	head_addr = xdata_addr - (xdata_addr % XDATA_SECTOR_SIZE);
-	dummy_len = xdata_addr - head_addr;
-	data_len = ts->x_num * ts->y_num * 2;
-	residual_len = (head_addr + dummy_len + data_len) % XDATA_SECTOR_SIZE;
-
-	//printk("head_addr=0x%05X, dummy_len=0x%05X, data_len=0x%05X, residual_len=0x%05X\n", head_addr, dummy_len, data_len, residual_len);
-
-	//read xdata : step 1
 	for (i = 0; i < ((dummy_len + data_len) / XDATA_SECTOR_SIZE); i++) {
-		//---read xdata by SPI_TANSFER_LENGTH
 		for (j = 0; j < (XDATA_SECTOR_SIZE / SPI_TANSFER_LENGTH); j++) {
-			//---change xdata index---
-			nvt_set_page(head_addr + (XDATA_SECTOR_SIZE * i) + (SPI_TANSFER_LENGTH * j));
-
-			//---read data---
+			ret = nvt_set_page(head_addr + (XDATA_SECTOR_SIZE * i) + (SPI_TANSFER_LENGTH * j));
+			if (ret < 0)
+				goto err_out;
 			buf[0] = SPI_TANSFER_LENGTH * j;
-			CTP_SPI_READ(ts->client, buf, SPI_TANSFER_LENGTH + 1);
-
-			//---copy buf to xdata_tmp---
-			for (k = 0; k < SPI_TANSFER_LENGTH; k++) {
+			ret = CTP_SPI_READ(ts->client, buf, SPI_TANSFER_LENGTH + 1);
+			if (ret < 0)
+				goto err_out;
+			for (k = 0; k < SPI_TANSFER_LENGTH; k++)
 				xdata_tmp[XDATA_SECTOR_SIZE * i + SPI_TANSFER_LENGTH * j + k] = buf[k + 1];
-				//printk("0x%02X, 0x%04X\n", buf[k+1], (XDATA_SECTOR_SIZE*i + SPI_TANSFER_LENGTH*j + k));
-			}
 		}
-		//printk("addr=0x%05X\n", (head_addr+XDATA_SECTOR_SIZE*i));
 	}
 
-	//read xdata : step2
 	if (residual_len != 0) {
-		//---read xdata by SPI_TANSFER_LENGTH
 		for (j = 0; j < (residual_len / SPI_TANSFER_LENGTH + 1); j++) {
-			//---change xdata index---
-			nvt_set_page(xdata_addr + data_len - residual_len + (SPI_TANSFER_LENGTH * j));
-
-			//---read data---
+			ret = nvt_set_page(xdata_addr + data_len - residual_len + (SPI_TANSFER_LENGTH * j));
+			if (ret < 0)
+				goto err_out;
 			buf[0] = SPI_TANSFER_LENGTH * j;
-			CTP_SPI_READ(ts->client, buf, SPI_TANSFER_LENGTH + 1);
-
-			//---copy buf to xdata_tmp---
-			for (k = 0; k < SPI_TANSFER_LENGTH; k++) {
+			ret = CTP_SPI_READ(ts->client, buf, SPI_TANSFER_LENGTH + 1);
+			if (ret < 0)
+				goto err_out;
+			for (k = 0; k < SPI_TANSFER_LENGTH; k++)
 				xdata_tmp[(dummy_len + data_len - residual_len) + SPI_TANSFER_LENGTH * j + k] = buf[k + 1];
-				//printk("0x%02X, 0x%04x\n", buf[k+1], ((dummy_len+data_len-residual_len) + SPI_TANSFER_LENGTH*j + k));
-			}
 		}
-		//printk("addr=0x%05X\n", (xdata_addr+data_len-residual_len));
 	}
 
-	//---remove dummy data and 2bytes-to-1data---
-	for (i = 0; i < (data_len / 2); i++) {
+	for (i = 0; i < (data_len / 2); i++)
 		xdata[i] = (int16_t)(xdata_tmp[dummy_len + i * 2] + 256 * xdata_tmp[dummy_len + i * 2 + 1]);
-	}
 
 #if TOUCH_KEY_NUM > 0
-	//read button xdata : step3
-	//---change xdata index---
-	nvt_set_page(xdata_btn_addr);
-	//---read data---
+	ret = nvt_set_page(xdata_btn_addr);
+	if (ret < 0)
+		goto err_out;
 	buf[0] = (xdata_btn_addr & 0xFF);
-	CTP_SPI_READ(ts->client, buf, (TOUCH_KEY_NUM * 2 + 1));
-
-	//---2bytes-to-1data---
-	for (i = 0; i < TOUCH_KEY_NUM; i++) {
+	ret = CTP_SPI_READ(ts->client, buf, (TOUCH_KEY_NUM * 2 + 1));
+	if (ret < 0)
+		goto err_out;
+	for (i = 0; i < TOUCH_KEY_NUM; i++)
 		xdata[ts->x_num * ts->y_num + i] = (int16_t)(buf[1 + i * 2] + 256 * buf[1 + i * 2 + 1]);
-	}
 #endif
 
-	//---set xdata index to EVENT BUF ADDR---
+	ret = nvt_set_page(ts->mmap->EVENT_BUF_ADDR);
+	return (ret < 0) ? ret : 0;
+
+err_out:
+	NVT_ERR("nvt_read_mdata failed (%d)\n", ret);
 	nvt_set_page(ts->mmap->EVENT_BUF_ADDR);
+	return ret;
 }
 
-/*******************************************************
-Description:
-    Novatek touchscreen get meta data function.
-
-return:
-    n.a.
-*******************************************************/
-void nvt_get_mdata(int32_t *buf, uint8_t *m_x_num, uint8_t *m_y_num)
+int32_t nvt_get_mdata(int32_t *buf, uint8_t *m_x_num, uint8_t *m_y_num)
 {
-    *m_x_num = ts->x_num;
-    *m_y_num = ts->y_num;
-    memcpy(buf, xdata, ((ts->x_num * ts->y_num + TOUCH_KEY_NUM) * sizeof(int32_t)));
+	size_t count;
+
+	if (!buf || !m_x_num || !m_y_num || !ts)
+		return -EINVAL;
+
+	count = (size_t)ts->x_num * (size_t)ts->y_num + TOUCH_KEY_NUM;
+	if (count == 0 || count > 1024)
+		return -EINVAL;
+
+	*m_x_num = ts->x_num;
+	*m_y_num = ts->y_num;
+	memcpy(buf, xdata, count * sizeof(int32_t));
+	return 0;
 }
 
-/*******************************************************
-Description:
-	Novatek touchscreen firmware version show function.
-
-return:
-	Executive outcomes. 0---succeed.
-*******************************************************/
 static int32_t c_fw_version_show(struct seq_file *m, void *v)
 {
 	seq_printf(m, "fw_ver=%d, x_num=%d, y_num=%d, button_num=%d\n", ts->fw_ver, ts->x_num, ts->y_num, ts->max_button_num);

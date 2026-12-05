@@ -313,6 +313,9 @@ static int32_t update_firmware_request(char *filename)
 		return -ENOENT;
 	}
 
+	if (fw_entry && !IS_ERR_OR_NULL(bin_map))
+		return 0;
+
 	while (1) {
 		NVT_LOG("filename is %s\n", filename);
 
@@ -740,10 +743,22 @@ static int32_t nvt_download_firmware_hw_crc(void)
 {
 	uint8_t retry = 0;
 	int32_t ret = 0;
+	u32 orig_speed_hz = ts->client->max_speed_hz;
+
+	if (orig_speed_hz < 10000000) {
+		ts->client->max_speed_hz = 10000000;
+		if (spi_setup(ts->client))
+			ts->client->max_speed_hz = orig_speed_hz;
+	}
 
 	do_gettimeofday(&start);
 
 	while (1) {
+		if (retry > 0 && ts->client->max_speed_hz != orig_speed_hz) {
+			ts->client->max_speed_hz = orig_speed_hz;
+			spi_setup(ts->client);
+		}
+
 		/* bootloader reset to reset MCU */
 		nvt_bootloader_reset();
 
@@ -790,6 +805,10 @@ fail:
 	}
 
 	do_gettimeofday(&end);
+	if (ts->client->max_speed_hz != orig_speed_hz) {
+		ts->client->max_speed_hz = orig_speed_hz;
+		spi_setup(ts->client);
+	}
 
 	return ret;
 }
@@ -915,9 +934,13 @@ int32_t nvt_update_firmware(char *firmware_name)
 	ret = nvt_get_fw_info();
 	if (ret) {
 		NVT_ERR("nvt_get_fw_info failed. (%d)\n", ret);
+		goto download_fail;
 	}
 
+	return 0;
+
 download_fail:
+	NVT_ERR("firmware update failed (%d), invalidating RAM firmware cache for clean reload\n", ret);
 	if (!IS_ERR_OR_NULL(bin_map)) {
 		kfree(bin_map);
 		bin_map = NULL;
