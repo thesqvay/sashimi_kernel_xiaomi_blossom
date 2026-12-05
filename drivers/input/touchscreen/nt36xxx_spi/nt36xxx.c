@@ -1239,6 +1239,7 @@ static unsigned long last_wdt_recovery_jiffies;
 #endif
 static atomic_t active_fingers = ATOMIC_INIT(0);
 static atomic_t diff_check_in_progress = ATOMIC_INIT(0);
+static atomic_t touch_missed_during_check = ATOMIC_INIT(0);
 static uint8_t diff_drift_streak = 0;
 #if NVT_TOUCH_DIFF_CHECK
 static bool diff_check_enable = true;
@@ -1275,6 +1276,14 @@ MODULE_PARM_DESC(diff_check_enable, "Enable or disable Novatek DIFF drift monito
 static bool diff_check_debug = true;
 module_param(diff_check_debug, bool, 0644);
 MODULE_PARM_DESC(diff_check_debug, "Enable or disable verbose DIFF idle check logs in dmesg (0/1)");
+
+static unsigned int diff_release_delay_ms = 650;
+module_param(diff_release_delay_ms, uint, 0644);
+MODULE_PARM_DESC(diff_release_delay_ms, "Delay in ms after finger release before DIFF check (default 650)");
+
+static unsigned int diff_idle_interval_ms = 4000;
+module_param(diff_idle_interval_ms, uint, 0644);
+MODULE_PARM_DESC(diff_idle_interval_ms, "Idle DIFF check polling interval in ms (default 4000)");
 #endif
 #if NVT_TOUCH_WDT_RECOVERY
 static uint8_t recovery_cnt = 0;
@@ -1489,7 +1498,7 @@ static int nvt_check_diff_drift(void)
 
 static void nvt_diff_check_func(struct work_struct *work)
 {
-	unsigned long next_delay = msecs_to_jiffies(4000);
+	unsigned long next_delay = msecs_to_jiffies(clamp_t(unsigned int, READ_ONCE(diff_idle_interval_ms), 500, 60000));
 	int status = 0;
 
 	if (!bTouchIsAwake || !READ_ONCE(diff_check_enable))
@@ -1500,12 +1509,16 @@ static void nvt_diff_check_func(struct work_struct *work)
 		return;
 	}
 
+	atomic_set(&touch_missed_during_check, 0);
 	atomic_set(&diff_check_in_progress, 1);
 	mutex_lock(&ts->lock);
 	if (bTouchIsAwake && READ_ONCE(diff_check_enable) && (atomic_read(&active_fingers) == 0))
 		status = nvt_check_diff_drift();
 	mutex_unlock(&ts->lock);
 	atomic_set(&diff_check_in_progress, 0);
+
+	if (atomic_xchg(&touch_missed_during_check, 0) && bTouchIsAwake && status == 0)
+		nvt_ts_work_func(ts->client->irq, ts);
 
 	if (status < 0) {
 		NVT_ERR("nvt: DIFF measurement invalid (%d), skipping recovery\n", status);
@@ -1553,7 +1566,7 @@ static void nvt_diff_check_func(struct work_struct *work)
 			} else {
 				NVT_ERR("nvt: DIFF recovery failed after retries, backing off\n");
 				diff_recovery_fail_cnt = 0;
-				next_delay = msecs_to_jiffies(4000);
+				next_delay = msecs_to_jiffies(clamp_t(unsigned int, READ_ONCE(diff_idle_interval_ms), 500, 60000));
 			}
 		} else {
 			if (diff_drift_streak <= 5) {
@@ -1699,8 +1712,10 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 #endif
 
 #if NVT_TOUCH_DIFF_CHECK
-	if (unlikely(atomic_read(&diff_check_in_progress)))
+	if (unlikely(atomic_read(&diff_check_in_progress))) {
+		atomic_set(&touch_missed_during_check, 1);
 		return IRQ_HANDLED;
+	}
 #endif
 
 	mutex_lock(&ts->lock);
@@ -1812,8 +1827,17 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 
 	if ((atomic_xchg(&active_fingers, finger_cnt) > 0) && (finger_cnt == 0)) {
 #if NVT_TOUCH_DIFF_CHECK
-		if (bTouchIsAwake && READ_ONCE(diff_check_enable) && nvt_diff_check_wq)
-			mod_delayed_work(nvt_diff_check_wq, &nvt_diff_check_work, msecs_to_jiffies(100));
+		if (bTouchIsAwake && READ_ONCE(diff_check_enable) && nvt_diff_check_wq) {
+			unsigned int rdelay = clamp_t(unsigned int, READ_ONCE(diff_release_delay_ms), 50, 10000);
+			mod_delayed_work(nvt_diff_check_wq, &nvt_diff_check_work, msecs_to_jiffies(rdelay));
+		}
+#endif
+	} else if (finger_cnt > 0) {
+#if NVT_TOUCH_DIFF_CHECK
+		if (bTouchIsAwake && READ_ONCE(diff_check_enable) && nvt_diff_check_wq) {
+			unsigned int rdelay = clamp_t(unsigned int, READ_ONCE(diff_release_delay_ms), 50, 10000);
+			mod_delayed_work(nvt_diff_check_wq, &nvt_diff_check_work, msecs_to_jiffies(rdelay));
+		}
 #endif
 	}
 #if NVT_TOUCH_ESD_PROTECT
