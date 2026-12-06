@@ -691,7 +691,7 @@ CONFIG_INIT_STACK_NONE=y
 # CONFIG_CLEANCACHE is not set
 
 # --- CPU idle ---
-# CONFIG_CPU_IDLE_GOV_TEO is not set
+CONFIG_CPU_IDLE_GOV_TEO=y
 # CONFIG_CPU_IDLE_GOV_MTK_MENU is not set
 
 # --- RCU ---
