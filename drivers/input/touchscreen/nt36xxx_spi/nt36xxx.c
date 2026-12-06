@@ -17,6 +17,8 @@
  *
  */
 #include <linux/kernel.h>
+#include <linux/fs.h>
+#include <linux/ktime.h>
 #include <linux/module.h>
 #include <linux/interrupt.h>
 #include <linux/irq.h>
@@ -1210,7 +1212,6 @@ static int nvt_gpio_config(struct nvt_ts_data *ts)
 err_request_irq_gpio:
 #if NVT_TOUCH_SUPPORT_HW_RST
 	gpio_free(ts->reset_gpio);
-err_request_reset_gpio:
 #endif
 	return ret;
 }
@@ -1236,42 +1237,123 @@ static void nvt_gpio_deconfig(struct nvt_ts_data *ts)
 static struct work_struct nvt_wdt_recovery_work;
 static struct workqueue_struct *nvt_wdt_recovery_wq;
 static atomic_t wdt_recovery_pending = ATOMIC_INIT(0);
+static unsigned long last_wdt_recovery_jiffies;
 #endif
 static atomic_t active_fingers = ATOMIC_INIT(0);
-static atomic_t diff_check_in_progress = ATOMIC_INIT(0);
 static uint8_t diff_drift_streak = 0;
 #if NVT_TOUCH_DIFF_CHECK
-static bool diff_check_enable = true;
+static struct delayed_work nvt_diff_check_work;
+static struct workqueue_struct *nvt_diff_check_wq;
 
-static int nvt_diff_check_enable_set(const char *val, const struct kernel_param *kp)
+static bool drift_monitor_enable = true;
+static bool drift_log_summary = true;
+static bool drift_log_full_matrix = false;
+static unsigned int drift_delay_after_touch_ms = 650;
+static unsigned int drift_idle_interval_ms = 4000;
+
+static int drift_positive_avg_limit = 30;
+static int drift_negative_avg_limit = -7;
+static int drift_positive_cell_limit = 30;
+static int drift_positive_area_percent = 75;
+static int drift_negative_cell_limit = -15;
+static int drift_negative_area_percent = 14;
+
+static int nvt_drift_monitor_enable_set(const char *val, const struct kernel_param *kp)
 {
 	int ret = param_set_bool(val, kp);
 	if (ret)
 		return ret;
 
-	if (diff_check_enable) {
+	if (drift_monitor_enable) {
 		diff_drift_streak = 0;
 		if (bTouchIsAwake && nvt_diff_check_wq)
-			mod_delayed_work(nvt_diff_check_wq, &nvt_diff_check_work, msecs_to_jiffies(100));
-		NVT_LOG("nvt: DIFF drift monitor enabled via sysfs\n");
+			mod_delayed_work(nvt_diff_check_wq, &nvt_diff_check_work,
+					 msecs_to_jiffies(READ_ONCE(drift_delay_after_touch_ms)));
+		if (READ_ONCE(drift_log_summary))
+			NVT_LOG("nvt_drift_monitor: enabled via sysfs\n");
 	} else {
 		if (nvt_diff_check_wq)
 			cancel_delayed_work(&nvt_diff_check_work);
-		NVT_LOG("nvt: DIFF drift monitor disabled via sysfs\n");
+		if (READ_ONCE(drift_log_summary))
+			NVT_LOG("nvt_drift_monitor: disabled via sysfs\n");
 	}
 	return 0;
 }
 
-static const struct kernel_param_ops nvt_diff_check_enable_ops = {
-	.set = nvt_diff_check_enable_set,
+static const struct kernel_param_ops nvt_drift_monitor_enable_ops = {
+	.set = nvt_drift_monitor_enable_set,
 	.get = param_get_bool,
 };
-module_param_cb(diff_check_enable, &nvt_diff_check_enable_ops, &diff_check_enable, 0644);
-MODULE_PARM_DESC(diff_check_enable, "Enable or disable Novatek DIFF drift monitor (0/1)");
+module_param_cb(drift_monitor_enable, &nvt_drift_monitor_enable_ops, &drift_monitor_enable, 0644);
+module_param(drift_log_summary, bool, 0644);
+module_param(drift_log_full_matrix, bool, 0644);
+module_param(drift_delay_after_touch_ms, uint, 0644);
+module_param(drift_idle_interval_ms, uint, 0644);
+module_param(drift_positive_avg_limit, int, 0644);
+module_param(drift_negative_avg_limit, int, 0644);
+module_param(drift_positive_cell_limit, int, 0644);
+module_param(drift_positive_area_percent, int, 0644);
+module_param(drift_negative_cell_limit, int, 0644);
+module_param(drift_negative_area_percent, int, 0644);
 
-static bool diff_check_debug = true;
-module_param(diff_check_debug, bool, 0644);
-MODULE_PARM_DESC(diff_check_debug, "Enable or disable verbose DIFF idle check logs in dmesg (0/1)");
+#define NVT_MATRIX_LOG_PATH "/data/local/tmp/nvt_diff_matrix.log"
+#define NVT_MATRIX_LOG_MAX_BYTES (2 * 1024 * 1024)
+
+static void nvt_dump_matrix_to_file(const char *reason,
+				    const int32_t *diff_mat,
+				    const int32_t *base_mat, bool have_base,
+				    int x_num, int y_num)
+{
+	struct file *filp;
+	loff_t pos = 0;
+	char *out;
+	int len = 0, r, c;
+	const int out_cap = 16384;
+	struct timespec64 ts_now;
+
+	filp = filp_open(NVT_MATRIX_LOG_PATH, O_WRONLY | O_CREAT | O_APPEND, 0644);
+	if (IS_ERR(filp))
+		return;
+
+	if (i_size_read(file_inode(filp)) > NVT_MATRIX_LOG_MAX_BYTES) {
+		filp_close(filp, NULL);
+		filp = filp_open(NVT_MATRIX_LOG_PATH, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+		if (IS_ERR(filp))
+			return;
+	}
+
+	out = kmalloc(out_cap, GFP_KERNEL);
+	if (!out) {
+		filp_close(filp, NULL);
+		return;
+	}
+
+	ktime_get_real_ts64(&ts_now);
+	len += scnprintf(out + len, out_cap - len,
+			 "\n=== [%lld.%03ld] %s (%dx%d) ===\n--- DIFF ---\n",
+			 (long long)ts_now.tv_sec, ts_now.tv_nsec / 1000000L, reason, x_num, y_num);
+
+	for (r = 0; r < y_num && len < out_cap - 160; r++) {
+		for (c = 0; c < x_num && len < out_cap - 16; c++)
+			len += scnprintf(out + len, out_cap - len, "%5d,", diff_mat[r * x_num + c]);
+		len += scnprintf(out + len, out_cap - len, "\n");
+	}
+
+	if (have_base && len < out_cap - 256) {
+		len += scnprintf(out + len, out_cap - len, "--- BASELINE ---\n");
+		for (r = 0; r < y_num && len < out_cap - 160; r++) {
+			for (c = 0; c < x_num && len < out_cap - 16; c++)
+				len += scnprintf(out + len, out_cap - len, "%5d,", base_mat[r * x_num + c]);
+			len += scnprintf(out + len, out_cap - len, "\n");
+		}
+	}
+
+	if (kernel_write(filp, out, len, &pos) < 0)
+		NVT_ERR("nvt_drift_monitor: failed to write matrix log\n");
+
+	kfree(out);
+	filp_close(filp, NULL);
+}
 #endif
 #if NVT_TOUCH_WDT_RECOVERY
 static uint8_t recovery_cnt = 0;
@@ -1360,8 +1442,6 @@ static void nvt_esd_check_func(struct work_struct *work)
 #endif
 static int32_t nvt_diff_buf[1024];
 static int32_t nvt_base_buf[1024];
-static struct delayed_work nvt_diff_check_work;
-static struct workqueue_struct *nvt_diff_check_wq;
 static uint8_t diff_recovery_fail_cnt = 0;
 extern void nvt_change_mode(uint8_t mode);
 extern uint8_t nvt_get_fw_pipe(void);
@@ -1372,12 +1452,20 @@ extern int32_t nvt_get_mdata(int32_t *buf, uint8_t *m_x_num, uint8_t *m_y_num);
 static int nvt_check_diff_drift(void)
 {
 	int total = ts->x_num * ts->y_num;
-	int i, pos30 = 0, neg15 = 0, ret = 0;
+	int i, pos_cnt = 0, neg_cnt = 0, ret = 0;
 	int64_t sum = 0;
-	int32_t min_val = 0, max_val = 0, avg_val = 0;
-	int32_t b_min = 0, b_max = 0, b_avg = 0;
+	int32_t min_val = INT_MAX, max_val = INT_MIN, avg_val = 0;
 	uint8_t x_num = 0, y_num = 0, pipe = 0;
 	bool have_base = false;
+	int p_val = READ_ONCE(drift_positive_cell_limit);
+	int p_pct = clamp(READ_ONCE(drift_positive_area_percent), 1, 100);
+	int p_avg = READ_ONCE(drift_positive_avg_limit);
+	int n_val = READ_ONCE(drift_negative_cell_limit);
+	int n_pct = clamp(READ_ONCE(drift_negative_area_percent), 1, 100);
+	int n_avg = READ_ONCE(drift_negative_avg_limit);
+	bool log_sum = READ_ONCE(drift_log_summary);
+	bool log_mat = READ_ONCE(drift_log_full_matrix);
+	bool is_drift = false;
 
 	if (total <= 0 || total > 1024)
 		return -EINVAL;
@@ -1413,31 +1501,19 @@ static int nvt_check_diff_drift(void)
 
 	if ((x_num != ts->x_num) || (y_num != ts->y_num)) {
 		nvt_change_mode(NORMAL_MODE);
-		NVT_ERR("nvt: DIFF invalid matrix size (%u x %u != %u x %u)\n",
-			x_num, y_num, ts->x_num, ts->y_num);
+		if (log_sum)
+			NVT_ERR("nvt_drift_monitor: invalid matrix size (%u x %u != %u x %u)\n",
+				x_num, y_num, ts->x_num, ts->y_num);
 		return -EIO;
 	}
 
-	/* Also sample BASELINE summary while in TEST_MODE_2 */
-	{
+	/* Read BASELINE only when full matrix file logging is explicitly enabled */
+	if (log_mat) {
 		uint8_t bx = 0, by = 0;
 		if (nvt_read_mdata(ts->mmap->BASELINE_ADDR, ts->mmap->BASELINE_BTN_ADDR) == 0 &&
 		    nvt_get_mdata(nvt_base_buf, &bx, &by) == 0 &&
-		    bx == ts->x_num && by == ts->y_num) {
-			int64_t b_sum = 0;
-			b_min = nvt_base_buf[0];
-			b_max = nvt_base_buf[0];
-			for (i = 0; i < total; i++) {
-				int32_t bv = nvt_base_buf[i];
-				b_sum += bv;
-				if (bv < b_min)
-					b_min = bv;
-				if (bv > b_max)
-					b_max = bv;
-			}
-			b_avg = (int32_t)div_s64(b_sum, total);
+		    bx == ts->x_num && by == ts->y_num)
 			have_base = true;
-		}
 	}
 
 	nvt_change_mode(NORMAL_MODE);
@@ -1454,44 +1530,45 @@ static int nvt_check_diff_drift(void)
 			min_val = v;
 		if (v > max_val)
 			max_val = v;
-		if (v >= 30)
-			pos30++;
-		if (v <= -15)
-			neg15++;
+		if (v >= p_val)
+			pos_cnt++;
+		if (v <= n_val)
+			neg_cnt++;
 	}
 
 	avg_val = (int32_t)div_s64(sum, total);
 
-	if ((pos30 * 4 >= total * 3) || (avg_val >= 30) ||
-	    (neg15 * 7 >= total) || (avg_val <= -7)) {
+	if ((pos_cnt * 100 >= total * p_pct) || (avg_val >= p_avg) ||
+	    (neg_cnt * 100 >= total * n_pct) || (avg_val <= n_avg))
+		is_drift = true;
+
+	if (log_mat)
+		nvt_dump_matrix_to_file(is_drift ? "DRIFT_DETECTED" : "IDLE_CHECK",
+					nvt_diff_buf, nvt_base_buf, have_base,
+					ts->x_num, ts->y_num);
+
+	if (is_drift) {
 		diff_drift_streak++;
-		if (have_base)
-			NVT_ERR("nvt: DIFF drift detected DIFF[avg=%d, min=%d, max=%d, pos30=%d/%d, neg15=%d/%d] BASE[avg=%d, min=%d, max=%d] pipe=%u fw=0x%02X pid=%04X streak=%d, immediate recovery\n",
-				avg_val, min_val, max_val, pos30, total, neg15, total, b_avg, b_min, b_max, pipe, ts->fw_ver, ts->nvt_pid, diff_drift_streak);
-		else
-			NVT_ERR("nvt: DIFF drift detected DIFF[avg=%d, min=%d, max=%d, pos30=%d/%d, neg15=%d/%d] pipe=%u fw=0x%02X pid=%04X streak=%d, immediate recovery\n",
-				avg_val, min_val, max_val, pos30, total, neg15, total, pipe, ts->fw_ver, ts->nvt_pid, diff_drift_streak);
+		if (log_sum)
+			NVT_ERR("nvt_drift_monitor: DRIFT DETECTED DIFF[avg=%d, min=%d, max=%d, pos=%d/%d, neg=%d/%d] pipe=%u fw=0x%02X pid=%04X streak=%d -> recovering\n",
+				avg_val, min_val, max_val, pos_cnt, total, neg_cnt, total, pipe, ts->fw_ver, ts->nvt_pid, diff_drift_streak);
 		return 1;
 	}
 
-	if (READ_ONCE(diff_check_debug)) {
-		if (have_base)
-			NVT_LOG("nvt: DIFF idle check ok DIFF[avg=%d, min=%d, max=%d, pos30=%d/%d, neg15=%d/%d] BASE[avg=%d, min=%d, max=%d] pipe=%u\n",
-				avg_val, min_val, max_val, pos30, total, neg15, total, b_avg, b_min, b_max, pipe);
-		else
-			NVT_LOG("nvt: DIFF idle check ok DIFF[avg=%d, min=%d, max=%d, pos30=%d/%d, neg15=%d/%d] pipe=%u\n",
-				avg_val, min_val, max_val, pos30, total, neg15, total, pipe);
-	}
+	if (log_sum)
+		NVT_LOG("nvt_drift_monitor: ok DIFF[avg=%d, min=%d, max=%d, pos=%d/%d, neg=%d/%d] pipe=%u\n",
+			avg_val, min_val, max_val, pos_cnt, total, neg_cnt, total, pipe);
 	diff_drift_streak = 0;
 	return 0;
 }
 
 static void nvt_diff_check_func(struct work_struct *work)
 {
-	unsigned long next_delay = msecs_to_jiffies(4000);
+	unsigned long next_delay = msecs_to_jiffies(clamp_t(unsigned int, READ_ONCE(drift_idle_interval_ms), 500, 60000));
 	int status = 0;
+	bool log_sum = READ_ONCE(drift_log_summary);
 
-	if (!bTouchIsAwake || !READ_ONCE(diff_check_enable))
+	if (!bTouchIsAwake || !READ_ONCE(drift_monitor_enable))
 		return;
 
 	if (atomic_read(&active_fingers) > 0) {
@@ -1499,15 +1576,14 @@ static void nvt_diff_check_func(struct work_struct *work)
 		return;
 	}
 
-	atomic_set(&diff_check_in_progress, 1);
 	mutex_lock(&ts->lock);
-	if (bTouchIsAwake && READ_ONCE(diff_check_enable) && (atomic_read(&active_fingers) == 0))
+	if (bTouchIsAwake && READ_ONCE(drift_monitor_enable) && (atomic_read(&active_fingers) == 0))
 		status = nvt_check_diff_drift();
 	mutex_unlock(&ts->lock);
-	atomic_set(&diff_check_in_progress, 0);
 
 	if (status < 0) {
-		NVT_ERR("nvt: DIFF measurement invalid (%d), skipping recovery\n", status);
+		if (log_sum)
+			NVT_ERR("nvt_drift_monitor: measurement invalid (%d), skipping recovery\n", status);
 		next_delay = msecs_to_jiffies(2000);
 	} else if (status > 0) {
 		bool was_irq_enabled = READ_ONCE(ts->irq_enabled);
@@ -1527,15 +1603,18 @@ static void nvt_diff_check_func(struct work_struct *work)
 			last_wdt_recovery_jiffies = jiffies;
 #endif
 			if (ret) {
-				NVT_ERR("nvt: DIFF firmware recovery failed (%d)\n", ret);
+				if (log_sum)
+					NVT_ERR("nvt_drift_monitor: firmware recovery failed (%d)\n", ret);
 				recovery_ok = false;
 			} else {
 				ret = nvt_check_fw_reset_state(RESET_STATE_REK);
 				if (ret) {
-					NVT_ERR("nvt: DIFF reset-state check failed (%d)\n", ret);
+					if (log_sum)
+						NVT_ERR("nvt_drift_monitor: reset-state check failed (%d)\n", ret);
 					recovery_ok = false;
 				} else {
-					NVT_LOG("nvt: DIFF firmware recovery completed successfully\n");
+					if (log_sum)
+						NVT_LOG("nvt_drift_monitor: firmware recovery completed successfully\n");
 					diff_recovery_fail_cnt = 0;
 				}
 			}
@@ -1550,29 +1629,29 @@ static void nvt_diff_check_func(struct work_struct *work)
 				diff_recovery_fail_cnt++;
 				next_delay = msecs_to_jiffies(1000);
 			} else {
-				NVT_ERR("nvt: DIFF recovery failed after retries, backing off\n");
+				if (log_sum)
+					NVT_ERR("nvt_drift_monitor: recovery failed after retries, backing off\n");
 				diff_recovery_fail_cnt = 0;
-				next_delay = msecs_to_jiffies(4000);
+				next_delay = msecs_to_jiffies(clamp_t(unsigned int, READ_ONCE(drift_idle_interval_ms), 500, 60000));
 			}
 		} else {
 			if (diff_drift_streak <= 5) {
 				next_delay = msecs_to_jiffies(1000);
 			} else {
-				NVT_ERR("nvt: touch is going crazy (streak=%u), falling back to 4s check interval\n",
-					diff_drift_streak);
-				next_delay = msecs_to_jiffies(4000);
+				if (log_sum)
+					NVT_ERR("nvt_drift_monitor: touch is going crazy (streak=%u), falling back to idle interval\n",
+						diff_drift_streak);
+				next_delay = msecs_to_jiffies(clamp_t(unsigned int, READ_ONCE(drift_idle_interval_ms), 500, 60000));
 			}
 		}
 	}
 
-	if (bTouchIsAwake && READ_ONCE(diff_check_enable) && nvt_diff_check_wq)
+	if (bTouchIsAwake && READ_ONCE(drift_monitor_enable) && nvt_diff_check_wq)
 		queue_delayed_work(nvt_diff_check_wq, &nvt_diff_check_work, next_delay);
 }
 #endif /* #if NVT_TOUCH_DIFF_CHECK */
 
 #if NVT_TOUCH_WDT_RECOVERY
-static unsigned long last_wdt_recovery_jiffies;
-
 static void nvt_wdt_recovery_work_func(struct work_struct *work)
 {
 	int32_t ret;
@@ -1699,11 +1778,6 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 #endif
 #endif
 
-#if NVT_TOUCH_DIFF_CHECK
-	if (unlikely(atomic_read(&diff_check_in_progress)))
-		return IRQ_HANDLED;
-#endif
-
 	mutex_lock(&ts->lock);
 
 	ret = CTP_SPI_READ(ts->client, point_data, POINT_DATA_LEN + 1);
@@ -1813,8 +1887,17 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 
 	if ((atomic_xchg(&active_fingers, finger_cnt) > 0) && (finger_cnt == 0)) {
 #if NVT_TOUCH_DIFF_CHECK
-		if (bTouchIsAwake && READ_ONCE(diff_check_enable) && nvt_diff_check_wq)
-			mod_delayed_work(nvt_diff_check_wq, &nvt_diff_check_work, msecs_to_jiffies(100));
+		if (bTouchIsAwake && READ_ONCE(drift_monitor_enable) && nvt_diff_check_wq) {
+			unsigned int rdelay = clamp_t(unsigned int, READ_ONCE(drift_delay_after_touch_ms), 50, 10000);
+			mod_delayed_work(nvt_diff_check_wq, &nvt_diff_check_work, msecs_to_jiffies(rdelay));
+		}
+#endif
+	} else if (finger_cnt > 0) {
+#if NVT_TOUCH_DIFF_CHECK
+		if (bTouchIsAwake && READ_ONCE(drift_monitor_enable) && nvt_diff_check_wq) {
+			unsigned int rdelay = clamp_t(unsigned int, READ_ONCE(drift_delay_after_touch_ms), 50, 10000);
+			mod_delayed_work(nvt_diff_check_wq, &nvt_diff_check_work, msecs_to_jiffies(rdelay));
+		}
 #endif
 	}
 #if NVT_TOUCH_ESD_PROTECT
@@ -2435,7 +2518,7 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 #if NVT_TOUCH_DIFF_CHECK
 	INIT_DELAYED_WORK(&nvt_diff_check_work, nvt_diff_check_func);
 	nvt_diff_check_wq = alloc_workqueue("nvt_diff_check_wq", WQ_MEM_RECLAIM, 1);
-	if (nvt_diff_check_wq && READ_ONCE(diff_check_enable))
+	if (nvt_diff_check_wq && READ_ONCE(drift_monitor_enable))
 		queue_delayed_work(nvt_diff_check_wq, &nvt_diff_check_work, msecs_to_jiffies(1000));
 #endif
 #if NVT_TOUCH_ESD_PROTECT
@@ -3033,7 +3116,7 @@ static int32_t nvt_ts_resume(struct device *dev)
 #endif
 
 #if NVT_TOUCH_DIFF_CHECK
-	if (nvt_diff_check_wq && READ_ONCE(diff_check_enable))
+	if (nvt_diff_check_wq && READ_ONCE(drift_monitor_enable))
 		queue_delayed_work(nvt_diff_check_wq, &nvt_diff_check_work, msecs_to_jiffies(1000));
 #endif
 #if NVT_TOUCH_ESD_PROTECT
