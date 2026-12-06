@@ -1862,7 +1862,7 @@ end:
 }
 
 #ifdef CONFIG_MTK_EMMC_CQ_SUPPORT
-#define RESP_TO_INTR_TMO_NS (30 * 1000)
+#define RESP_TO_INTR_TMO_NS (10 * 1000)
 static unsigned int msdc_cmdq_command_start(struct msdc_host *host,
 	struct mmc_command *cmd,
 	unsigned long timeout)

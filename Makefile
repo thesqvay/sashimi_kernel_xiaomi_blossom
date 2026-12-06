@@ -703,7 +703,7 @@ KBUILD_CFLAGS	+= $(call cc-disable-warning, address-of-packed-member)
 ifdef CONFIG_CC_OPTIMIZE_FOR_SIZE
 KBUILD_CFLAGS	+= -Os
 else
-OPT_FLAGS	:= -O3 -fno-math-errno -funsafe-math-optimizations -fno-trapping-math -march=armv8-a+crc+crypto
+OPT_FLAGS	:= -O2 -fno-math-errno -funsafe-math-optimizations -fno-trapping-math -march=armv8-a+crc+crypto
 OPT_FLAGS	+= -mtune=cortex-a53
 endif
 
@@ -722,19 +722,6 @@ KBUILD_CFLAGS	+= $(OPT_FLAGS)
 KBUILD_AFLAGS	+= $(OPT_FLAGS)
 
 ifdef CONFIG_LLVM_POLLY
-KBUILD_CFLAGS	+= -mllvm -polly \
-		   -mllvm -polly-ast-use-context \
-		   -mllvm -polly-invariant-load-hoisting \
-		   -mllvm -polly-isl-arg=--no-schedule-serialize-sccs \
-		   -mllvm -polly-loopfusion-greedy=1 \
-		   -mllvm -polly-num-threads=0 \
-		   -mllvm -polly-omp-backend=LLVM \
-		   -mllvm -polly-postopts=1 \
-		   -mllvm -polly-reschedule=1 \
-		   -mllvm -polly-run-inliner \
-		   -mllvm -polly-scheduling-chunksize=1 \
-		   -mllvm -polly-scheduling=dynamic \
-		   -mllvm -polly-vectorizer=stripmine
 endif
 
 # Tell gcc to never replace conditional load with a non-conditional one
@@ -770,18 +757,6 @@ KBUILD_CFLAGS += $(call cc-disable-warning, format-invalid-specifier)
 KBUILD_CFLAGS += $(call cc-disable-warning, gnu)
 # Quiet clang warning: comparison of unsigned expression < 0 is always false
 KBUILD_CFLAGS += $(call cc-disable-warning, tautological-compare)
-KBUILD_CFLAGS += $(call cc-option,-mllvm -polly,)
-KBUILD_CFLAGS += $(call cc-option,-mllvm -polly-run-dce,)
-KBUILD_CFLAGS += $(call cc-option,-mllvm -polly-run-inliner,)
-KBUILD_CFLAGS += $(call cc-option,-mllvm -polly-ast-use-context,)
-KBUILD_CFLAGS += $(call cc-option,-mllvm -polly-detect-keep-going,)
-KBUILD_CFLAGS += $(call cc-option,-mllvm -polly-vectorizer=none,)
-KBUILD_LDFLAGS += $(call ld-option,-mllvm -polly,)
-KBUILD_LDFLAGS += $(call ld-option,-mllvm -polly-run-dce,)
-KBUILD_LDFLAGS += $(call ld-option,-mllvm -polly-run-inliner,)
-KBUILD_LDFLAGS += $(call ld-option,-mllvm -polly-ast-use-context,)
-KBUILD_LDFLAGS += $(call ld-option,-mllvm -polly-detect-keep-going,)
-KBUILD_LDFLAGS += $(call ld-option,-mllvm -polly-vectorizer=none,)
 KBUILD_CFLAGS += $(call cc-option, -fcatch-undefined-behavior)
 endif
 
