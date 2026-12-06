@@ -1,3 +1,4 @@
+#include <linux/moduleparam.h>
 /*
  * Copyright (C) 2010 - 2018 Novatek, Inc.
  * Copyright (C) 2021 XiaoMi, Inc.
@@ -739,31 +740,70 @@ function. It's complete download firmware flow.
 return:
 	Executive outcomes. 0---succeed. else---fail.
 *******************************************************/
+static unsigned int fw_download_spi_mhz_x10 = 200;
+module_param(fw_download_spi_mhz_x10, uint, 0644);
+MODULE_PARM_DESC(fw_download_spi_mhz_x10, "SPI clock in 0.1 MHz units for fw download (e.g. 96=9.6MHz, 100=10.0MHz, 200=20.0MHz, 500=50.0MHz, 0=default)");
+
 static int32_t nvt_download_firmware_hw_crc(void)
 {
 	uint8_t retry = 0;
 	int32_t ret = 0;
 	u32 orig_speed_hz = ts->client->max_speed_hz;
+	u32 target_x10 = READ_ONCE(fw_download_spi_mhz_x10);
+	u32 target_hz = target_x10 ? clamp_t(u32, target_x10, 10U, 500U) * 100000U : 0;
 
-	if (orig_speed_hz < 10000000) {
-		ts->client->max_speed_hz = 10000000;
-		if (spi_setup(ts->client))
+	if (target_hz > 0 && target_hz != orig_speed_hz) {
+		ts->client->max_speed_hz = target_hz;
+		if (spi_setup(ts->client) == 0) {
+			NVT_LOG("SPI speed changed for fw download: %u.%u MHz -> %u.%u MHz (%u Hz)\n",
+				orig_speed_hz / 1000000U, (orig_speed_hz % 1000000U) / 100000U,
+				ts->client->max_speed_hz / 1000000U, (ts->client->max_speed_hz % 1000000U) / 100000U,
+				ts->client->max_speed_hz);
+		} else {
+			NVT_ERR("SPI setup failed for %u Hz, keeping %u Hz\n",
+				target_hz, orig_speed_hz);
 			ts->client->max_speed_hz = orig_speed_hz;
+		}
 	}
 
 	do_gettimeofday(&start);
 
 	while (1) {
-		if (retry > 0 && ts->client->max_speed_hz != orig_speed_hz) {
-			ts->client->max_speed_hz = orig_speed_hz;
-			spi_setup(ts->client);
+		if (retry > 0) {
+			u32 fallback_hz = orig_speed_hz;
+			if (retry == 1 && target_hz > 20000000U)
+				fallback_hz = 20000000U;
+			else if (retry <= 2 && target_hz > 10000000U)
+				fallback_hz = 10000000U;
+
+			if (ts->client->max_speed_hz != fallback_hz) {
+				NVT_ERR("Retry %u: falling back SPI speed to %u Hz\n",
+					retry, fallback_hz);
+				ts->client->max_speed_hz = fallback_hz;
+				spi_setup(ts->client);
+			}
+			/* Persist fallback to sysfs only if user overclocked above 20.0 MHz (200) */
+			if (READ_ONCE(fw_download_spi_mhz_x10) > 200U)
+				WRITE_ONCE(fw_download_spi_mhz_x10, 200U);
 		}
 
 		/* bootloader reset to reset MCU */
 		nvt_bootloader_reset();
 
-		/* Start to write firmware process */
+		/* Start to write firmware process at boosted SPI clock */
 		ret = nvt_write_firmware(fw_entry->data, fw_entry->size);
+
+		/* Restore normal 10MHz SPI speed before CRC & boot handshake commands */
+		if (ts->client->max_speed_hz != orig_speed_hz) {
+			u32 prev_hz = ts->client->max_speed_hz;
+			ts->client->max_speed_hz = orig_speed_hz;
+			spi_setup(ts->client);
+			NVT_LOG("SPI speed restored after fw write: %u.%u MHz -> %u.%u MHz (%u Hz)\n",
+				prev_hz / 1000000U, (prev_hz % 1000000U) / 100000U,
+				ts->client->max_speed_hz / 1000000U, (ts->client->max_speed_hz % 1000000U) / 100000U,
+				ts->client->max_speed_hz);
+		}
+
 		if (ret) {
 			NVT_ERR("Write_Firmware failed. (%d)\n", ret);
 			goto fail;
@@ -806,8 +846,13 @@ fail:
 
 	do_gettimeofday(&end);
 	if (ts->client->max_speed_hz != orig_speed_hz) {
+		u32 prev_hz = ts->client->max_speed_hz;
 		ts->client->max_speed_hz = orig_speed_hz;
 		spi_setup(ts->client);
+		NVT_LOG("SPI speed restored after fw download: %u.%u MHz -> %u.%u MHz (%u Hz)\n",
+			prev_hz / 1000000U, (prev_hz % 1000000U) / 100000U,
+			ts->client->max_speed_hz / 1000000U, (ts->client->max_speed_hz % 1000000U) / 100000U,
+			ts->client->max_speed_hz);
 	}
 
 	return ret;

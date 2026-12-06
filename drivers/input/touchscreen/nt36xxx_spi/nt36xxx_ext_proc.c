@@ -2114,7 +2114,7 @@ int32_t nvt_extra_proc_init(void)
 	}
 /*2019.12.10 longcheer taocheng add for creating nodes begin*/
 /*function description*/
-	NVT_proc_pf_switch_entry = proc_create(NVT_PF_SWITCH, 0666, NULL,&nvt_pf_switch_fops);
+	NVT_proc_pf_switch_entry = proc_create(NVT_PF_SWITCH, 0644, NULL,&nvt_pf_switch_fops);
 	if (NVT_proc_pf_switch_entry == NULL) {
 		NVT_ERR("create proc/%s Failed!\n", NVT_PF_SWITCH);
 		return -ENOMEM;
@@ -2122,7 +2122,7 @@ int32_t nvt_extra_proc_init(void)
 		NVT_LOG("create proc/%s Succeeded!\n", NVT_PF_SWITCH);
 	}
 
-	NVT_proc_sensitivity_switch_entry = proc_create(NVT_SENSITIVITY_SWITCH, 0666, NULL,&nvt_sensitivity_switch_fops);
+	NVT_proc_sensitivity_switch_entry = proc_create(NVT_SENSITIVITY_SWITCH, 0644, NULL,&nvt_sensitivity_switch_fops);
 	if (NVT_proc_sensitivity_switch_entry == NULL) {
 		NVT_ERR("create proc/%s Failed!\n", NVT_SENSITIVITY_SWITCH);
 		return -ENOMEM;
@@ -2130,7 +2130,7 @@ int32_t nvt_extra_proc_init(void)
 		NVT_LOG("create proc/%s Succeeded!\n", NVT_SENSITIVITY_SWITCH);
 	}
 
-	NVT_proc_er_range_switch_entry = proc_create(NVT_ER_RANGE_SWITCH, 0666, NULL,&nvt_er_range_switch_fops);
+	NVT_proc_er_range_switch_entry = proc_create(NVT_ER_RANGE_SWITCH, 0644, NULL,&nvt_er_range_switch_fops);
 	if (NVT_proc_er_range_switch_entry == NULL) {
 		NVT_ERR("create proc/%s Failed!\n", NVT_ER_RANGE_SWITCH);
 		return -ENOMEM;
@@ -2138,7 +2138,7 @@ int32_t nvt_extra_proc_init(void)
 		NVT_LOG("create proc/%s Succeeded!\n", NVT_ER_RANGE_SWITCH);
 	}
 
-	NVT_proc_max_power_switch_entry = proc_create(NVT_MAX_POWER_SWITCH, 0666, NULL,&nvt_max_power_switch_fops);
+	NVT_proc_max_power_switch_entry = proc_create(NVT_MAX_POWER_SWITCH, 0644, NULL,&nvt_max_power_switch_fops);
 	if (NVT_proc_max_power_switch_entry == NULL) {
 		NVT_ERR("create proc/%s Failed!\n", NVT_MAX_POWER_SWITCH);
 		return -ENOMEM;
@@ -2146,7 +2146,7 @@ int32_t nvt_extra_proc_init(void)
 		NVT_LOG("create proc/%s Succeeded!\n", NVT_MAX_POWER_SWITCH);
 	}
 
-	NVT_proc_edge_reject_switch_entry = proc_create(NVT_EDGE_REJECT_SWITCH, 0666, NULL,&nvt_edge_reject_switch_fops);
+	NVT_proc_edge_reject_switch_entry = proc_create(NVT_EDGE_REJECT_SWITCH, 0644, NULL,&nvt_edge_reject_switch_fops);
 	if (NVT_proc_edge_reject_switch_entry == NULL) {
 		NVT_ERR("create proc/%s Failed!\n", NVT_EDGE_REJECT_SWITCH);
 		return -ENOMEM;
@@ -2154,7 +2154,7 @@ int32_t nvt_extra_proc_init(void)
 		NVT_LOG("create proc/%s Succeeded!\n", NVT_EDGE_REJECT_SWITCH);
 	}
 
-	NVT_proc_pocket_palm_switch_entry = proc_create(NVT_POCKET_PALM_SWITCH, 0666, NULL,&nvt_pocket_palm_switch_fops);
+	NVT_proc_pocket_palm_switch_entry = proc_create(NVT_POCKET_PALM_SWITCH, 0644, NULL,&nvt_pocket_palm_switch_fops);
 	if (NVT_proc_pocket_palm_switch_entry == NULL) {
 		NVT_ERR("create proc/nvt_pocket_palm_switch Failed!\n");
 		return -ENOMEM;
@@ -2162,7 +2162,7 @@ int32_t nvt_extra_proc_init(void)
 		NVT_LOG("create proc/nvt_pocket_palm_switch Succeeded!\n");
 	}
 
-	NVT_proc_charger_switch_entry = proc_create(NVT_CHARGER_SWITCH, 0666, NULL,&nvt_charger_switch_fops);
+	NVT_proc_charger_switch_entry = proc_create(NVT_CHARGER_SWITCH, 0644, NULL,&nvt_charger_switch_fops);
 	if (NVT_proc_charger_switch_entry == NULL) {
 		NVT_ERR("create proc/nvt_charger_switch Failed!\n");
 		return -ENOMEM;
