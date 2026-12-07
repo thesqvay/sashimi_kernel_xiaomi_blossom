@@ -740,16 +740,15 @@ function. It's complete download firmware flow.
 return:
 	Executive outcomes. 0---succeed. else---fail.
 *******************************************************/
-static unsigned int fw_download_spi_mhz_x10 = 200;
-module_param(fw_download_spi_mhz_x10, uint, 0644);
-MODULE_PARM_DESC(fw_download_spi_mhz_x10, "SPI clock in 0.1 MHz units for fw download (e.g. 96=9.6MHz, 100=10.0MHz, 200=20.0MHz, 500=50.0MHz, 0=default)");
+unsigned int spi_flash_speed_x10 = 500;
+static unsigned int fw_crc_fail_streak;
 
 static int32_t nvt_download_firmware_hw_crc(void)
 {
 	uint8_t retry = 0;
 	int32_t ret = 0;
 	u32 orig_speed_hz = ts->client->max_speed_hz;
-	u32 target_x10 = READ_ONCE(fw_download_spi_mhz_x10);
+	u32 target_x10 = READ_ONCE(spi_flash_speed_x10);
 	u32 target_hz = target_x10 ? clamp_t(u32, target_x10, 10U, 500U) * 100000U : 0;
 
 	if (target_hz > 0 && target_hz != orig_speed_hz) {
@@ -782,9 +781,14 @@ static int32_t nvt_download_firmware_hw_crc(void)
 				ts->client->max_speed_hz = fallback_hz;
 				spi_setup(ts->client);
 			}
-			/* Persist fallback to sysfs only if user overclocked above 20.0 MHz (200) */
-			if (READ_ONCE(fw_download_spi_mhz_x10) > 200U)
-				WRITE_ONCE(fw_download_spi_mhz_x10, 200U);
+			/* Persist fallback to 20.0 MHz (200) after 2 consecutive CRC failures */
+			if (++fw_crc_fail_streak >= 2U) {
+				if (READ_ONCE(spi_flash_speed_x10) > 200U) {
+					WRITE_ONCE(spi_flash_speed_x10, 200U);
+					NVT_ERR("fw download CRC failed 2 times in a row, persisting fallback to 20.0 MHz\n");
+				}
+				fw_crc_fail_streak = 0;
+			}
 		}
 
 		/* bootloader reset to reset MCU */
@@ -843,6 +847,9 @@ fail:
 			break;
 		}
 	}
+
+	if (ret == 0)
+		fw_crc_fail_streak = 0;
 
 	do_gettimeofday(&end);
 	if (ts->client->max_speed_hz != orig_speed_hz) {
@@ -990,6 +997,7 @@ download_fail:
 		kfree(bin_map);
 		bin_map = NULL;
 	}
+
 
 	update_firmware_release();
 request_firmware_fail:
