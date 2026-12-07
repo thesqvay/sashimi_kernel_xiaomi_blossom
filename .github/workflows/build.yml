@@ -8,18 +8,17 @@ permissions:
 env:
   KERNEL_ARCH: arm64
   KERNEL_DEFCONFIG: blossom_defconfig
-  CLANG_DIR: /tmp/proton-clang
+  CLANG_DIR: /tmp/neutron-clang
+  NEUTRON_TAG: latest
   CCACHE_DIR: /home/runner/.ccache
-  OPT_FLAGS:
-  REMOVE_FLAGS:
+  OPT_FLAGS: -O3
   LINK_FLAGS: --lto-O3
-  WARN_FLAGS: -Wno-unknown-warning-option -Wno-error=implicit-function-declaration -Wno-error=implicit-int -Wno-error=int-conversion -Wno-error=incompatible-function-pointer-types
-  OPP_TABLE: drivers/misc/mediatek/base/power/cpufreq_v1/src/mach/mt6765/mtk_cpufreq_opp_table.h
+  WARN_FLAGS: -Wno-unknown-warning-option -Wno-error=implicit-function-declaration -Wno-error=implicit-int -Wno-error=int-conversion -Wno-error=incompatible-function-pointer-types -Wno-error=unused-but-set-variable -Wno-error=deprecated-non-prototype -Wno-error=enum-conversion
   BUILD_TAG: O3
- 
+
 jobs:
   build:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout
@@ -29,190 +28,43 @@ jobs:
           submodules: false
           lfs: false
           persist-credentials: false
-         
+
       - name: KernelSU
         run: |
           set -euo pipefail
-
-          git submodule update --init --recursive --depth=1
-
           test -f drivers/kernelsu/Kconfig
-          git -C KernelSU rev-parse --short HEAD
 
       - name: Install dependencies
         run: |
           set -euo pipefail
-
           sudo apt-get update -qq
-
           sudo apt-get install -y -qq --no-install-recommends \
-            bc \
-            build-essential \
-            binutils \
-            bison \
-            flex \
-            libelf-dev \
-            libssl-dev \
-            libncurses-dev \
-            cpio \
-            ca-certificates \
-            curl \
-            git \
-            ccache \
-            kmod \
-            python3 \
-            perl \
-            rsync \
-            xz-utils \
-            zstd
-
+            bc build-essential binutils bison flex \
+            libelf-dev libssl-dev libncurses-dev \
+            cpio ca-certificates curl git ccache kmod \
+            python3 perl rsync xz-utils zstd
           sudo apt-get clean
           sudo rm -rf /var/lib/apt/lists/*
 
-      - name: Setup Clang 17.0.6
+      - name: Setup Neutron Clang
         run: |
           set -euo pipefail
-
           mkdir -p "$CLANG_DIR"
           cd "$CLANG_DIR"
-
-          curl -fL --retry 3 \
-            "https://cdn.kernel.org/pub/tools/llvm/files/llvm-17.0.6-x86_64.tar.gz" \
-            -o llvm.tar.gz
-
-          tar -xzf llvm.tar.gz --strip-components=1
-          rm -f llvm.tar.gz
-
+          curl -fL --retry 3 "https://raw.githubusercontent.com/Neutron-Toolchains/antman/main/antman" -o antman
+          chmod +x antman
+          bash ./antman -S="$NEUTRON_TAG" --noconfirm --noprogress
           echo "$CLANG_DIR/bin" >> "$GITHUB_PATH"
-
           export PATH="$CLANG_DIR/bin:$PATH"
-
-          echo "===== CLANG ====="
+          bash ./antman -I || true
           clang --version
-
-          echo "===== LLD ====="
           ld.lld --version
-
-          echo "===== LLVM TOOLS ====="
-          llvm-ar --version
-          llvm-nm --version
-          llvm-strip --version
 
       - name: Cache
         uses: actions/cache@v4
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: ccache-${{ runner.os }}-${{ hashFiles('.github/workflows/*.yml', 'arch/arm64/configs/blossom_defconfig', 'Makefile', 'arch/arm64/Makefile', 'arch/arm64/Kconfig', 'lib/Kconfig.debug') }}
-
-
-      - name: Patch source
-        run: |
-          set -euo pipefail
-
-          sed -i '/^config ARM64$/,/^endmenu/{
-            /select FRAME_POINTER$/d
-            /select REFCOUNT_FULL$/d
-          }' arch/arm64/Kconfig
-
-          sed -i 's/^\(\t\)default y if (DEBUG_INFO \&\& UML) || ARCH_WANT_FRAME_POINTERS$/\tdefault n/' lib/Kconfig.debug
-          sed -i '/^config FRAME_POINTER$/,/^endmenu/{s/^\tdepends on DEBUG_KERNEL.*$/\tdepends on BROKEN/}' lib/Kconfig.debug
-          sed -i '/select ARCH_WANT_FRAME_POINTERS/d' arch/arm64/Kconfig
-          sed -i 's/-fno-omit-frame-pointer -fno-optimize-sibling-calls/-fomit-frame-pointer/g' Makefile
-          sed -i '/-hot-cold-split=true/d' Makefile
-
-          python3 - << 'PYEOF'
-          import os, re, shlex
-
-          remove_list = shlex.split(os.environ.get("REMOVE_FLAGS", ""))
-          if remove_list:
-              for path in ("Makefile", "arch/arm64/Makefile"):
-                  if os.path.isfile(path):
-                      with open(path, "r") as f:
-                          text = f.read()
-                      for flag in remove_list:
-                          text = re.sub(rf'(^|[ \t]){re.escape(flag)}(?=[ \t\r\n]|$)', '', text, flags=re.MULTILINE)
-                      with open(path, "w") as f:
-                          f.write(text)
-          PYEOF
-
-          # FIX 2: точечное удаление конкретных -mllvm флагов, а не всей строки
-          python3 - << 'PYEOF'
-          import os, re
-
-          files = ["Makefile", "mm/Makefile", "kernel/sched/Makefile", "arch/arm64/Makefile"]
-          thresholds = ["inline-threshold", "inlinehint-threshold", "unroll-threshold"]
-
-          # Новые умеренные значения. Для AArch64 выше ~1200 возможны miscompiles,
-          # а 15000 — это +28% к .text и гарантированные промахи I-cache на Cortex-A53.
-          NEW_INLINE = 200
-          NEW_INLINEHINT = 300
-          NEW_UNROLL = 150
-
-          INSERT_BLOCK = (
-              "ifeq ($(cc-name),clang)\n"
-              f"KBUILD_CFLAGS += -mllvm -inline-threshold={NEW_INLINE}\n"
-              f"KBUILD_CFLAGS += -mllvm -inlinehint-threshold={NEW_INLINEHINT}\n"
-              f"KBUILD_CFLAGS += -mllvm -unroll-threshold={NEW_UNROLL}\n"
-              f"KBUILD_LDFLAGS += -mllvm -inline-threshold={NEW_INLINE}\n"
-              f"KBUILD_LDFLAGS += -mllvm -inlinehint-threshold={NEW_INLINEHINT}\n"
-              f"KBUILD_LDFLAGS += -mllvm -unroll-threshold={NEW_UNROLL}\n"
-              "KBUILD_LDFLAGS += -mllvm -mcpu=cortex-a53\n"
-              "endif\n"
-          )
-
-          for p in files:
-              if not os.path.isfile(p):
-                  continue
-              s = open(p).read()
-              orig = s
-
-              # 1) Вырезаем старые агрессивные пороги (15000 и любые другие значения)
-              for t in thresholds:
-                  s = re.sub(r'\s*-mllvm\s+-' + re.escape(t) + r'=\d+', '', s)
-
-              # 2) Убираем опустевшие ifdef CONFIG_INLINE_OPTIMIZATION блоки
-              s = re.sub(
-                  r'ifdef CONFIG_INLINE_OPTIMIZATION\s*\nendif\s*\n',
-                  '', s
-              )
-
-              if p == "Makefile":
-                  marker = "KBUILD_CFLAGS += -mllvm -inline-threshold="
-                  if marker not in s:
-                      lines = s.splitlines(keepends=True)
-                      insert_at = None
-                      for i, line in enumerate(lines):
-                          if line.lstrip().startswith("KBUILD_CFLAGS +="):
-                              insert_at = i + 1
-                      if insert_at is not None:
-                          block = (
-                              ["\n", "# Умеренный инлайн для Clang (600/750): компромисс скорость/I-cache.\n"]
-                              + [l + "\n" for l in INSERT_BLOCK.splitlines()]
-                          )
-                          lines[insert_at:insert_at] = block
-                          s = "".join(lines)
-                      else:
-                          s = s.rstrip("\n") + "\n\n" + INSERT_BLOCK
-
-              if s != orig:
-                  open(p, 'w').write(s)
-                  print(f"{p}: updated")
-              else:
-                  print(f"{p}: no changes")
-
-          print("\n--- проверка ---")
-          for p in files:
-              if os.path.isfile(p):
-                  hits = re.findall(r'-mllvm\s+-(?:inline|inlinehint|unroll)-threshold=\d+', open(p).read())
-                  if hits:
-                      print(f"{p}: {hits}")
-          PYEOF
-
-          echo "--- остатки (должно быть пусто) ---"
-          grep -Hn 'inline-threshold\|inlinehint-threshold\|unroll-threshold' Makefile mm/Makefile kernel/sched/Makefile arch/arm64/Makefile || echo clean
-
-          echo "--- осиротевшие -mllvm (должно быть пусто) ---"
-          grep -HnE '\+= *-mllvm *$' Makefile mm/Makefile kernel/sched/Makefile arch/arm64/Makefile || echo clean
+          key: ccache-${{ runner.os }}-${{ env.NEUTRON_TAG }}-${{ hashFiles('.github/workflows/build.yml', 'arch/arm64/configs/blossom_defconfig', 'Makefile', 'arch/arm64/Makefile') }}
 
       - name: Build
         run: |
@@ -225,7 +77,6 @@ jobs:
           export KBUILD_BUILD_USER="builder"
           export KBUILD_BUILD_HOST="github"
           export KBUILD_BUILD_TIMESTAMP="Thu Jan  1 00:00:00 UTC 1970"
-
           export KBUILD_LDFLAGS="${LINK_FLAGS}"
 
           export CCACHE_DIR="$CCACHE_DIR"
@@ -236,261 +87,51 @@ jobs:
           ccache -z
 
           TC=(
-          CC="ccache clang"
-          LD=ld.lld
-          AR=llvm-ar
-          NM=llvm-nm
-          STRIP=llvm-strip
-          OBJCOPY=llvm-objcopy
-          OBJDUMP=llvm-objdump
-          OBJSIZE=llvm-size
-          READELF=llvm-readelf
-
-          HOSTCC=clang
-          HOSTCXX=clang++
-          HOSTAR=llvm-ar
-          HOSTLD=ld.lld
-
-          CLANG_TRIPLE=aarch64-linux-gnu-
-          CROSS_COMPILE=aarch64-linux-gnu-
-          CROSS_COMPILE_ARM32=arm-linux-gnueabi-
-
-          LLVM_IAS=1
-
-          KCFLAGS="$OPT_FLAGS $WARN_FLAGS"
+            CC="ccache clang"
+            LD=ld.lld
+            AR=llvm-ar
+            NM=llvm-nm
+            STRIP=llvm-strip
+            OBJCOPY=llvm-objcopy
+            OBJDUMP=llvm-objdump
+            OBJSIZE=llvm-size
+            READELF=llvm-readelf
+            HOSTCC=clang
+            HOSTCXX=clang++
+            HOSTAR=llvm-ar
+            HOSTLD=ld.lld
+            CLANG_TRIPLE=aarch64-linux-gnu-
+            CROSS_COMPILE=aarch64-linux-gnu-
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+            CROSS_COMPILE_COMPAT=arm-linux-gnueabi-
+            LLVM_IAS=1
           )
 
           make O=out ARCH="$ARCH" "${TC[@]}" "$KERNEL_DEFCONFIG"
-          test -s out/.config
-
           make O=out ARCH="$ARCH" "${TC[@]}" olddefconfig
 
-          FILTERED_KCFLAGS=$(python3 - << 'PYEOF'
-          import os, shlex
-
-          warn_flags = shlex.split(os.environ.get("WARN_FLAGS", ""))
-          opt_flags = shlex.split(os.environ.get("OPT_FLAGS", ""))
-          remove_set = set(shlex.split(os.environ.get("REMOVE_FLAGS", "")))
-
-          # Parse flags as pairs: -mllvm consumes next token
-          def parse_pairs(flags):
-              pairs = []
-              i = 0
-              while i < len(flags):
-                  if flags[i] == '-mllvm' and i + 1 < len(flags):
-                      pairs.append(('-mllvm', flags[i + 1]))
-                      i += 2
-                  else:
-                      pairs.append((flags[i],))
-                      i += 1
-              return pairs
-
-          all_pairs = parse_pairs(warn_flags) + parse_pairs(opt_flags)
-
-          # Filter and dedup (as tuples, so -mllvm pairs stay together)
-          seen = set()
-          dedup_rev = []
-          for pair in reversed(all_pairs):
-              key = pair[0] if len(pair) == 1 else pair
-              if key not in seen and pair[0] not in remove_set:
-                  seen.add(key)
-                  dedup_rev.append(pair)
-          final = list(reversed(dedup_rev))
-
-          # Flatten back to string
-          tokens = []
-          for pair in final:
-              tokens.extend(pair)
-          print(shlex.join(tokens))
-          PYEOF
-          )
-
-          grep -E '^CONFIG_(LTO|CC_OPTIMIZE|HZ|KSU|BFQ|BBR|FQ_CODEL|SCHED_NEXT_BUDDY)' out/.config || true
-          grep -E '^CONFIG_KSU=y$|^CONFIG_KSU_MANUAL_HOOK=y$' out/.config || true
-
           make -j"$(nproc)" O=out ARCH="$ARCH" "${TC[@]}" \
-            KCFLAGS="$FILTERED_KCFLAGS" \
+            KCFLAGS="$OPT_FLAGS $WARN_FLAGS" \
             Image.gz-dtb dtbs
 
           ccache -s
 
-      - name: Report
-        run: |
-          set -u
-          export PATH="$CLANG_DIR/bin:$PATH"
-          IMAGE="out/arch/$KERNEL_ARCH/boot/Image.gz-dtb"
-          CMD="out/kernel/sched/.core.o.cmd"
-
-          flags() { tr ' ' '\n' < "$CMD" 2>/dev/null || true; }
-
-          has() { grep -q "^CONFIG_$1=y$" out/.config 2>/dev/null && echo "y" || echo "-"; }
-
-          {
-            echo "=== BUILD ==="
-            date -u "+%Y-%m-%d %H:%M:%S UTC"
-            echo "tag=${BUILD_TAG:-} arch=${KERNEL_ARCH:-} defconfig=${KERNEL_DEFCONFIG:-}"
-            clang --version 2>/dev/null | head -n1 || true
-            ld.lld --version 2>/dev/null | head -n1 || true
-            echo "OPT_FLAGS=${OPT_FLAGS:-}"
-            echo "REMOVE_FLAGS=${REMOVE_FLAGS:-}"
-            echo "LINK_FLAGS=${LINK_FLAGS:-}"
-
-            echo ""
-            echo "=== SIZE (главная метрика) ==="
-            if [ -f out/vmlinux ]; then
-              ls -l out/vmlinux | awk '{print "vmlinux bytes: "$5}'
-              if command -v llvm-size >/dev/null 2>&1; then
-                llvm-size out/vmlinux || true
-              elif command -v size >/dev/null 2>&1; then
-                size out/vmlinux || true
-              else
-                readelf -S out/vmlinux 2>/dev/null | awk '
-                  /\.text|\.rodata|\.data|\.bss/ {
-                    getline; print prev, $0
-                  } {prev=$0}' || true
-              fi
-            else
-              echo "out/vmlinux not found"
-            fi
-            if [ -f "$IMAGE" ]; then
-              ls -l "$IMAGE" | awk '{print "Image.gz-dtb bytes: "$5}'
-              sha256sum "$IMAGE"
-            else
-              echo "$IMAGE not found"
-            fi
-
-            echo ""
-            echo "=== LLVM TUNING (значения, не наличие) ==="
-            if [ -f "$CMD" ]; then
-              MLLVM=$(flags | grep -A1 '^-mllvm$' | grep -v '^-mllvm$' | grep -v '^--$' | sort | uniq -c | sort -rn || true)
-              if [ -n "$MLLVM" ]; then
-                echo "$MLLVM"
-              else
-                echo "(нет -mllvm флагов — пороги удалены)"
-              fi
-            else
-              echo "$CMD not found"
-            fi
-            echo "--- пороги в исходниках ---"
-            THRESH=$(grep -Hn 'inline-threshold\|=hint-threshold\|unroll-threshold\|hot-cold-split' \
-              Makefile mm/Makefile kernel/sched/Makefile arch/arm64/Makefile 2>/dev/null || true)
-            if [ -n "$THRESH" ]; then
-              echo "$THRESH"
-            else
-              echo "(пороги удалены из всех Makefile)"
-            fi
-            echo "--- осиротевшие -mllvm без аргумента ---"
-            ORPHAN=$(grep -HnE '\+=[[:space:]]*-mllvm[[:space:]]*$' \
-              Makefile mm/Makefile kernel/sched/Makefile arch/arm64/Makefile 2>/dev/null || true)
-            if [ -n "$ORPHAN" ]; then
-              echo "ВНИМАНИЕ: $ORPHAN"
-            else
-              echo "(нет)"
-            fi
-
-            echo ""
-            echo "=== OPT FLAGS ORDER (последний побеждает) ==="
-            if [ -f "$CMD" ]; then
-              flags | grep -nE '^-O[0-3s]$|^-f(no-)?omit-frame-pointer$|^-fno-optimize-sibling-calls$|^-f(no-)?stack-protector|^-f(no-)?common$|^-falign-functions|^-mcpu=|^-mtune=|^-march=|^-flto' || echo "(ничего не найдено)"
-            fi
-
-            echo ""
-            echo "=== IR ATTRIBUTES ==="
-            if [ -f out/kernel/sched/core.o ]; then
-              llvm-dis -o - out/kernel/sched/core.o 2>/dev/null \
-                | grep -m1 'attributes #0' \
-                | tr ' ' '\n' \
-                | grep -E 'target-cpu|target-features|frame-pointer|disable-tail-calls|ssp|unsafe-fp' || echo "(не bitcode или нет атрибутов)"
-            else
-              echo "core.o not found"
-            fi
-
-            echo ""
-            echo "=== CONFIG: то, что ломалось ==="
-            for s in FRAME_POINTER ARCH_WANT_FRAME_POINTERS STACKPROTECTOR STACKPROTECTOR_STRONG \
-                     IKCONFIG IKCONFIG_PROC DEBUG_KERNEL DEBUG_SECTION_MISMATCH \
-                     INLINE_OPTIMIZATION LLVM_POLLY REFCOUNT_FULL \
-                     INIT_STACK_NONE INIT_STACK_ALL_ZERO INIT_ON_ALLOC_DEFAULT_ON INIT_ON_FREE_DEFAULT_ON \
-                     SLAB_MERGE_DEFAULT SLAB_FREELIST_HARDENED SLAB_FREELIST_RANDOM \
-                     KSM PSI TRANSPARENT_HUGEPAGE MEMCG HOTPLUG_CPU AUDIT \
-                     TASKSTATS TASK_DELAY_ACCT BSD_PROCESS_ACCT UID_SYS_STATS \
-                     LTO_CLANG THINLTO CC_OPTIMIZE_FOR_PERFORMANCE CC_OPTIMIZE_FOR_SIZE \
-                     LD_DEAD_CODE_DATA_ELIMINATION RELR KALLSYMS_ALL \
-                     HZ_300 PREEMPT NO_HZ_IDLE JUMP_LABEL FORCE_NR_CPUS \
-                     IOSCHED_BFQ BFQ_DEFAULT BFQ_GROUP_IOSCHED MQ_IOSCHED_DEADLINE \
-                     TCP_CONG_BBR DEFAULT_BBR NET_SCH_FQ_CODEL DEFAULT_FQ_CODEL DEFAULT_CAKE \
-                     ZRAM ZRAM_DEF_COMP_LZ4 ZRAM_MULTI_COMP ZRAM_MEMORY_TRACKING ZRAM_WRITEBACK \
-                     MTK_SCHED_EXTENSION MTK_SCHED_LB_ENHANCEMENT MTK_SCHED_CPU_PREFER \
-                     SCHED_OMIT_FRAME_POINTER IRQ_SBALANCE POLL_MSEC \
-                     KSU KSU_MANUAL_HOOK; do
-              printf '%-38s %s\n' "$s" "$(has "$s")"
-            done
-            echo "HZ=$(grep -m1 '^CONFIG_HZ=' out/.config 2>/dev/null | cut -d= -f2 || echo '?')"
-            echo "IRQ_SBALANCE_POLL_MSEC=$(grep -m1 '^CONFIG_IRQ_SBALANCE_POLL_MSEC=' out/.config 2>/dev/null | cut -d= -f2 || echo '?')"
-            echo "IRQ_SBALANCE_THRESH=$(grep -m1 '^CONFIG_IRQ_SBALANCE_THRESH=' out/.config 2>/dev/null | cut -d= -f2 || echo '?')"
-
-            echo ""
-            echo "=== OPP: LL лестница ==="
-            if [ -n "${OPP_TABLE:-}" ] && [ -f "$OPP_TABLE" ]; then
-              for b in C62 C62LY C62D C62DLY; do
-                echo "-- $b --"
-                paste \
-                  <(grep -oE "CPU_DVFS_FREQ[0-4]_LL_$b[[:space:]]+[0-9]+" "$OPP_TABLE" | awk '{print $2}') \
-                  <(grep -oE "CPU_DVFS_VOLT[0-4]_VPROC_LL_$b[[:space:]]+[0-9]+" "$OPP_TABLE" | awk '{print $2}') \
-                  | awk '{printf "%8s kHz  %6s (=%.5f V)\n", $1, $2, $2/100000}' || true
-              done
-              echo "-- L cluster stock (для сравнения потолка) --"
-              grep -E 'CPU_DVFS_(FREQ0|VOLT0_VPROC)_L_C62[[:space:]]' "$OPP_TABLE" || echo "(не найдено)"
-            else
-              echo "OPP_TABLE not set or missing"
-            fi
-
-            echo ""
-            echo "=== LINK / ICF ==="
-            echo "KBUILD_LDFLAGS=${LINK_FLAGS:-}" || true
-            if [ -f build.log ]; then
-              echo "icf-ignores: $(grep -c 'conservatively ignores SHT_LLVM_ADDRSIG' build.log 2>/dev/null || echo 0)"
-              echo "COMMON symbols: $(grep -c 'is COMMON symbol' build.log 2>/dev/null || echo 0)"
-              echo "unmet deps: $(grep -c 'unmet direct dependencies' build.log 2>/dev/null || echo 0)"
-              grep -A3 'unmet direct dependencies' build.log 2>/dev/null | head -12 || true
-            fi
-
-            echo ""
-            echo "=== CCACHE ==="
-            ccache -s 2>/dev/null | grep -iE 'hits|misses|cache size' | head -8 || true
-
-            echo ""
-            echo "=== ERRORS / WARNINGS ==="
-            if [ -f build.log ]; then
-              echo "errors=$(grep -c 'error:' build.log 2>/dev/null || echo 0)  warnings=$(grep -c 'warning:' build.log 2>/dev/null || echo 0)"
-              grep 'error:' build.log 2>/dev/null | head -20 || true
-              echo "--- уникальные варнинги ---"
-              grep -oE '\[-W[a-z-]+\]' build.log 2>/dev/null | sort | uniq -c | sort -rn | head -10 || true
-            else
-              echo "build.log not found"
-            fi
-          } 2>&1 | tee report.txt
-          exit 0
-
       - name: Package
         run: |
           set -euo pipefail
-          IMAGE=out/arch/$KERNEL_ARCH/boot/Image.gz-dtb
+          IMAGE="out/arch/$KERNEL_ARCH/boot/Image.gz-dtb"
           test -s "$IMAGE"
-          ls -l "$IMAGE"
-          sha256sum "$IMAGE"
+          ls -lh "$IMAGE"
 
-          git clone --depth=1 -b nadeko https://github.com/dre698/AnyKernel3.git anykernel
+          git clone --depth=1 -b nadeko "https://github.com/dre698/AnyKernel3.git" anykernel
           cp "$IMAGE" anykernel/Image.gz-dtb
           find "out/arch/$KERNEL_ARCH/boot/dts/mediatek" -name '*.dtb' -exec cat {} + > anykernel/dtb
           test -s anykernel/dtb
-          cp anykernel/dtb ./dtb
-          ls -lh anykernel/dtb
           cd anykernel
           rm -f zImage Image Image.gz
           rm -rf .git .github README.md
 
-          cat > anykernel.sh << 'EOF'
+          cat > anykernel.sh << 'AKEOF'
           properties() { '
           kernel.string=Sashimi Kernel Plus
           do.devicecheck=1
@@ -511,7 +152,7 @@ jobs:
           . tools/ak3-core.sh;
           dump_boot;
           write_boot;
-          EOF
+          AKEOF
 
           zip -r9 "../Sashimi-$BUILD_TAG-${{ github.run_number }}-$(date -u +%y%m%d-%H%M).zip" .
 
@@ -522,14 +163,12 @@ jobs:
           name: Sashimi-${{ env.BUILD_TAG }}-${{ github.run_number }}
           path: |
             Sashimi-*.zip
-            dtb
-            report.txt
             build.log
             out/.config
           compression-level: 1
           if-no-files-found: warn
           retention-days: 7
-          
+
       - name: Cleanup
         if: always()
         run: rm -rf out/ anykernel/

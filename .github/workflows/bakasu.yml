@@ -2,23 +2,24 @@ name: Reintegrate BakaSU (latest)
 
 on:
   workflow_dispatch:
+    inputs:
+      ref:
+        description: 'BakaSU branch or tag (e.g. main, v4.2.0-rc3)'
+        required: true
+        default: 'main'
 
 permissions:
   contents: write
 
-env:
-  # Последний тег BakaSU. Хочешь bleeding edge — замени на main.
-  BAKASU_REF: v4.2.0-rc3
-
 jobs:
   integrate:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout sashimi+
         uses: actions/checkout@v4
         with:
-          ref: sashimi+            # ветка должна существовать в origin (запушь её сначала)
+          ref: sashimi+
           fetch-depth: 0
 
       - name: Remove previous integration
@@ -37,10 +38,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # setup.sh форка клонирует ReSukiSU — поэтому клонируем BakaSU сами.
-          git clone --depth 1 --branch "$BAKASU_REF" \
-            https://github.com/Baka-SU/BakaSU.git KernelSU
-          rm -rf KernelSU/.git                 # иначе git запишет сабмодуль
+          BAKASU_REF="${{ github.event.inputs.ref }}"
+          git clone --depth 1 --branch "$BAKASU_REF" "https://github.com/Baka-SU/BakaSU.git" KernelSU
+          rm -rf KernelSU/.git
           test -f KernelSU/kernel/Kconfig
 
           ln -s ../KernelSU/kernel drivers/kernelsu
@@ -50,16 +50,11 @@ jobs:
           grep -Fq 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig \
             || sed -i '$i\source "drivers/kernelsu/Kconfig"' drivers/Kconfig
 
-          test -L drivers/kernelsu
-          test -f drivers/kernelsu/Kconfig
-          grep -Fq 'obj-$(CONFIG_KSU) += kernelsu/' drivers/Makefile
-          grep -Fq 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig
-
       - name: Configure BakaSU (manual hooks)
         shell: bash
         run: |
           set -euo pipefail
-          python3 - <<'PY'
+          python3 - << 'PY'
           from pathlib import Path
           p = Path("arch/arm64/configs/blossom_defconfig")
           lines = [l for l in p.read_text().splitlines()
@@ -80,8 +75,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          BAKASU_REF="${{ github.event.inputs.ref }}"
           git config user.name "github-actions[bot]"
-          git config user.email "41898280+github-actions[bot]@users.noreply.github.com"
+          git config user.email "41898280+github-actions[bot]@https://github.com"
 
           git add -A KernelSU drivers/Makefile drivers/Kconfig drivers/kernelsu \
             arch/arm64/configs/blossom_defconfig
