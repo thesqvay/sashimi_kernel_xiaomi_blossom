@@ -282,10 +282,15 @@ static int mtk_pcm_prepare(struct snd_pcm_substream *substream)
 		} else {
 			SetMemIfFetchFormatPerSample(
 				Soc_Aud_Digital_Block_MEM_DL1, AFE_WLEN_16_BIT);
-			SetConnectionFormat(OUTPUT_DATA_FORMAT_16BIT,
-					    Soc_Aud_AFE_IO_Block_I2S1_DAC);
-			SetConnectionFormat(OUTPUT_DATA_FORMAT_16BIT,
-					    Soc_Aud_AFE_IO_Block_I2S1_DAC_2);
+			if (!GetMemoryPathEnable(
+				Soc_Aud_Digital_Block_I2S_OUT_DAC)) {
+				SetConnectionFormat(
+					OUTPUT_DATA_FORMAT_16BIT,
+					Soc_Aud_AFE_IO_Block_I2S1_DAC);
+				SetConnectionFormat(
+					OUTPUT_DATA_FORMAT_16BIT,
+					Soc_Aud_AFE_IO_Block_I2S1_DAC_2);
+			}
 			mI2SWLen = Soc_Aud_I2S_WLEN_WLEN_16BITS;
 		}
 

@@ -69,7 +69,7 @@ static bool vcore_dvfs_enable;
 /*
  *    function implementation
  */
-static int deep_buffer_dl_hdoutput;
+static int deep_buffer_dl_hdoutput = 1;
 static bool mPrepareDone;
 static const void *irq_user_id;
 static unsigned int irq_cnt;
