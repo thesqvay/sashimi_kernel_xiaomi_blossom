@@ -3030,6 +3030,8 @@ static void Audio_Amp_Change(int channels, bool enable)
 			headset_volume_ramp(DL_GAIN_N_40DB,
 					    mCodec_data->mAudio_Ana_Volume
 						[AUDIO_ANALOG_VOLUME_HPOUTL]);
+			/* Re-enable hardware Zero-Crossing Detection after initial ramp */
+			Hp_Zcd_Enable(true);
 			/* Disable HP aux output stage */
 			Ana_Set_Reg(AUDDEC_ANA_CON1, 0x77c3, 0xffff);
 			/* Unshort HP main output to HP aux output stage */
