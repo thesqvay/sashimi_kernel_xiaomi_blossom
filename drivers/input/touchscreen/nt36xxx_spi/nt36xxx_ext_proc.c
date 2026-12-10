@@ -104,18 +104,18 @@ int32_t nvt_change_mode(uint8_t mode)
 
 		for (retry = 0; retry < 40; retry++) {
 			int32_t r;
-			if (retry < 6)
-				udelay(150);
-			else
-				usleep_range(200, 350);
+			udelay(80);
 			buf[0] = EVENT_MAP_HOST_CMD;
 			buf[1] = 0xFF;
 			r = CTP_SPI_READ(ts->client, buf, 2);
 			if (r < 0)
 				return r;
-			if (buf[1] == 0x00)
+			if (buf[1] == 0x00) {
+				nvt_set_page(ts->mmap->EVENT_BUF_ADDR);
 				return 0;
+			}
 		}
+		nvt_set_page(ts->mmap->EVENT_BUF_ADDR);
 		return -ETIMEDOUT;
 	}
 	return 0;
@@ -157,45 +157,73 @@ Description:
 return:
 	n.a.
 *******************************************************/
+extern bool nvt_diff_touch_preempted(void);
+
 int32_t nvt_read_mdata(uint32_t xdata_addr, uint32_t xdata_btn_addr)
 {
-	int32_t i = 0, j = 0, k = 0, ret = 0;
+	int32_t i = 0, j = 0, ret = 0;
 	uint8_t buf[SPI_TANSFER_LENGTH + 1] = {0};
 	uint32_t head_addr = xdata_addr - (xdata_addr % XDATA_SECTOR_SIZE);
 	int32_t dummy_len = xdata_addr - head_addr;
 	int32_t data_len = ts->x_num * ts->y_num * 2;
 	int32_t residual_len = (head_addr + dummy_len + data_len) % XDATA_SECTOR_SIZE;
 
-	for (i = 0; i < ((dummy_len + data_len) / XDATA_SECTOR_SIZE); i++) {
-		for (j = 0; j < (XDATA_SECTOR_SIZE / SPI_TANSFER_LENGTH); j++) {
-			ret = nvt_set_page(head_addr + (XDATA_SECTOR_SIZE * i) + (SPI_TANSFER_LENGTH * j));
-			if (ret < 0)
-				goto err_out;
-			buf[0] = SPI_TANSFER_LENGTH * j;
-			ret = CTP_SPI_READ(ts->client, buf, SPI_TANSFER_LENGTH + 1);
-			if (ret < 0)
-				goto err_out;
-			for (k = 0; k < SPI_TANSFER_LENGTH; k++)
-				xdata_tmp[XDATA_SECTOR_SIZE * i + SPI_TANSFER_LENGTH * j + k] = buf[k + 1];
-		}
-	}
+	if (dummy_len < 0 || data_len <= 0 || (size_t)(dummy_len + data_len) > sizeof(xdata_tmp))
+		return -EINVAL;
 
-	if (residual_len != 0) {
-		for (j = 0; j < (residual_len / SPI_TANSFER_LENGTH + 1); j++) {
-			ret = nvt_set_page(xdata_addr + data_len - residual_len + (SPI_TANSFER_LENGTH * j));
-			if (ret < 0)
-				goto err_out;
-			buf[0] = SPI_TANSFER_LENGTH * j;
-			ret = CTP_SPI_READ(ts->client, buf, SPI_TANSFER_LENGTH + 1);
-			if (ret < 0)
-				goto err_out;
-			for (k = 0; k < SPI_TANSFER_LENGTH; k++)
-				xdata_tmp[(dummy_len + data_len - residual_len) + SPI_TANSFER_LENGTH * j + k] = buf[k + 1];
-		}
-	}
+	{
+		uint32_t cur_page = ~0U;
+		const uint8_t *src;
 
-	for (i = 0; i < (data_len / 2); i++)
-		xdata[i] = (int16_t)(xdata_tmp[dummy_len + i * 2] + 256 * xdata_tmp[dummy_len + i * 2 + 1]);
+		for (i = 0; i < ((dummy_len + data_len) / XDATA_SECTOR_SIZE); i++) {
+			for (j = 0; j < (XDATA_SECTOR_SIZE / SPI_TANSFER_LENGTH); j++) {
+				uint32_t addr = head_addr + (XDATA_SECTOR_SIZE * i) + (SPI_TANSFER_LENGTH * j);
+				if (unlikely(nvt_diff_touch_preempted())) {
+					ret = -EINTR;
+					goto err_out;
+				}
+				if ((addr >> 8) != cur_page) {
+					ret = nvt_set_page(addr);
+					if (ret < 0)
+						goto err_out;
+					cur_page = addr >> 8;
+				}
+				buf[0] = addr & 0xFF;
+				ret = CTP_SPI_READ(ts->client, buf, SPI_TANSFER_LENGTH + 1);
+				if (ret < 0)
+					goto err_out;
+				memcpy(&xdata_tmp[XDATA_SECTOR_SIZE * i + SPI_TANSFER_LENGTH * j], buf + 1, SPI_TANSFER_LENGTH);
+			}
+		}
+
+		if (residual_len != 0) {
+			int rem = residual_len;
+			for (j = 0; rem > 0; j++) {
+				uint16_t chunk = (rem > SPI_TANSFER_LENGTH) ? SPI_TANSFER_LENGTH : (uint16_t)rem;
+				uint32_t addr = xdata_addr + data_len - residual_len + (SPI_TANSFER_LENGTH * j);
+				if (unlikely(nvt_diff_touch_preempted())) {
+					ret = -EINTR;
+					goto err_out;
+				}
+				if ((addr >> 8) != cur_page) {
+					ret = nvt_set_page(addr);
+					if (ret < 0)
+						goto err_out;
+					cur_page = addr >> 8;
+				}
+				buf[0] = addr & 0xFF;
+				ret = CTP_SPI_READ(ts->client, buf, chunk + 1);
+				if (ret < 0)
+					goto err_out;
+				memcpy(&xdata_tmp[(dummy_len + data_len - residual_len) + SPI_TANSFER_LENGTH * j], buf + 1, chunk);
+				rem -= chunk;
+			}
+		}
+
+		src = &xdata_tmp[dummy_len];
+		for (i = 0; i < (data_len / 2); i++, src += 2)
+			xdata[i] = (int16_t)(src[0] | (src[1] << 8));
+	}
 
 #if TOUCH_KEY_NUM > 0
 	ret = nvt_set_page(xdata_btn_addr);
@@ -209,8 +237,7 @@ int32_t nvt_read_mdata(uint32_t xdata_addr, uint32_t xdata_btn_addr)
 		xdata[ts->x_num * ts->y_num + i] = (int16_t)(buf[1 + i * 2] + 256 * buf[1 + i * 2 + 1]);
 #endif
 
-	ret = nvt_set_page(ts->mmap->EVENT_BUF_ADDR);
-	return (ret < 0) ? ret : 0;
+	return 0;
 
 err_out:
 	if (printk_ratelimit())

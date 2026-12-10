@@ -246,7 +246,7 @@ typedef enum {
 #define SPI_READ_MASK(a)	(a & 0x7F)
 
 #define DUMMY_BYTES (1)
-#define NVT_TRANSFER_LEN	(63*1024)
+#define NVT_TRANSFER_LEN	(256*1024)
 
 typedef enum {
 	NVTWRITE = 0,
@@ -256,10 +256,11 @@ typedef enum {
 //---extern structures---
 extern struct nvt_ts_data *ts;
 extern bool nvt_touch_irq_asserted(void);
+extern bool nvt_diff_touch_preempted(void);
 
 //---extern functions---
 int32_t CTP_SPI_READ(struct spi_device *client, uint8_t *buf, uint16_t len);
-int32_t CTP_SPI_WRITE(struct spi_device *client, uint8_t *buf, uint16_t len);
+int32_t CTP_SPI_WRITE(struct spi_device *client, uint8_t *buf, uint32_t len);
 void nvt_bootloader_reset(void);
 void nvt_eng_reset(void);
 void nvt_sw_reset(void);

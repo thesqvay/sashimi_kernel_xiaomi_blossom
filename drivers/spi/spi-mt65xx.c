@@ -407,6 +407,16 @@ static void mtk_spi_prepare_transfer(struct spi_master *master,
 	else
 		div = 1;
 
+	{
+		static u32 last_logged_speed;
+		if (xfer->speed_hz != last_logged_speed && xfer->speed_hz >= 20000000U) {
+			last_logged_speed = xfer->speed_hz;
+			pr_warn("mtk-spi: SPI clock boost: req=%u Hz, parent_spi_clk=%u Hz, div=%u, actual_sck~=%u Hz\n",
+				 xfer->speed_hz, spi_clk_hz, div,
+				 div ? (spi_clk_hz / div) : spi_clk_hz);
+		}
+	}
+
 	sck_time = (div + 1) / 2;
 	cs_time = sck_time * 2;
 
@@ -565,9 +575,9 @@ static int mtk_spi_fifo_transfer(struct spi_master *master,
 	mtk_spi_setup_packet(master);
 
 	if (xfer->tx_buf) {
-		cnt = xfer->len / 4;
+		cnt = mdata->xfer_len / 4;
 		iowrite32_rep(mdata->base + SPI_TX_DATA_REG, xfer->tx_buf, cnt);
-		remainder = xfer->len % 4;
+		remainder = mdata->xfer_len % 4;
 		if (remainder > 0) {
 			reg_val = 0;
 			memcpy(&reg_val, xfer->tx_buf + (cnt * 4), remainder);
@@ -892,6 +902,15 @@ static int mtk_spi_probe(struct platform_device *pdev)
 		dev_err(&pdev->dev, "failed to register irq (%d)\n", ret);
 		goto err_put_master;
 	}
+	{
+		static cpumask_t fast_mask;
+		cpumask_clear(&fast_mask);
+		cpumask_set_cpu(0, &fast_mask);
+		cpumask_set_cpu(1, &fast_mask);
+		cpumask_set_cpu(2, &fast_mask);
+		cpumask_set_cpu(3, &fast_mask);
+		irq_set_affinity_hint(irq, &fast_mask);
+	}
 
 	mdata->parent_clk = devm_clk_get(&pdev->dev, "parent-clk");
 	if (IS_ERR(mdata->parent_clk)) {
@@ -951,6 +970,9 @@ static int mtk_spi_probe(struct platform_device *pdev)
 		dev_err(&pdev->dev, "failed to register master (%d)\n", ret);
 		goto err_disable_runtime_pm;
 	}
+
+	pm_runtime_set_autosuspend_delay(&pdev->dev, 2000);
+	pm_runtime_use_autosuspend(&pdev->dev);
 
 	if (mdata->dev_comp->need_pad_sel) {
 		if (mdata->pad_num != master->num_chipselect) {

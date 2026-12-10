@@ -1,4 +1,3 @@
-#include <linux/moduleparam.h>
 /*
  * Copyright (C) 2010 - 2018 Novatek, Inc.
  * Copyright (C) 2021 XiaoMi, Inc.
@@ -522,27 +521,38 @@ Description:
 return:
 	Executive outcomes. 0---succeed. else---fail.
 *******************************************************/
+unsigned int fw_chunk_kb = 128;
+
 static int32_t nvt_write_sram(const u8 *fwdata,
 		uint32_t SRAM_addr, uint32_t size, uint32_t BIN_addr)
 {
 	int32_t ret = 0;
 	uint32_t i = 0;
-	uint16_t len = 0;
+	uint32_t len = 0;
 	int32_t count = 0;
+	uint32_t chunk_len = clamp_t(uint32_t, READ_ONCE(fw_chunk_kb), 1U, 256U) * 1024U;
+	uint32_t last_page = U32_MAX;
 
-	if (size % NVT_TRANSFER_LEN)
-		count = (size / NVT_TRANSFER_LEN) + 1;
+	if (chunk_len > NVT_TRANSFER_LEN)
+		chunk_len = NVT_TRANSFER_LEN;
+
+	if (size % chunk_len)
+		count = (size / chunk_len) + 1;
 	else
-		count = (size / NVT_TRANSFER_LEN);
+		count = (size / chunk_len);
 
 	for (i = 0 ; i < count ; i++) {
-		len = (size < NVT_TRANSFER_LEN) ? size : NVT_TRANSFER_LEN;
+		uint32_t page = SRAM_addr >> 7;
+		len = (size < chunk_len) ? size : chunk_len;
 
-		//---set xdata index to start address of SRAM---
-		ret = nvt_set_page(SRAM_addr);
-		if (ret) {
-			NVT_ERR("set page failed, ret = %d\n", ret);
-			return ret;
+		//---set xdata index only when page changes---
+		if (page != last_page) {
+			ret = nvt_set_page(SRAM_addr);
+			if (ret) {
+				NVT_ERR("set page failed, ret = %d\n", ret);
+				return ret;
+			}
+			last_page = page;
 		}
 
 		//---write data into SRAM---
@@ -554,9 +564,9 @@ static int32_t nvt_write_sram(const u8 *fwdata,
 			return ret;
 		}
 
-		SRAM_addr += NVT_TRANSFER_LEN;
-		BIN_addr += NVT_TRANSFER_LEN;
-		size -= NVT_TRANSFER_LEN;
+		SRAM_addr += chunk_len;
+		BIN_addr += chunk_len;
+		size -= chunk_len;
 	}
 
 	return ret;
@@ -576,8 +586,6 @@ static int32_t nvt_write_firmware(const u8 *fwdata, size_t fwsize)
 	const char *name;
 	uint32_t BIN_addr, SRAM_addr, size;
 	int32_t ret = 0;
-
-	memset(fwbuf, 0, (NVT_TRANSFER_LEN+1));
 
 	for (list = 0; list < partition; list++) {
 		/* initialize variable */
@@ -740,7 +748,7 @@ function. It's complete download firmware flow.
 return:
 	Executive outcomes. 0---succeed. else---fail.
 *******************************************************/
-unsigned int spi_flash_speed_x10 = 500;
+unsigned int spi_flash_speed_x10 = 1000;
 static unsigned int fw_crc_fail_streak;
 
 static int32_t nvt_download_firmware_hw_crc(void)
@@ -749,37 +757,33 @@ static int32_t nvt_download_firmware_hw_crc(void)
 	int32_t ret = 0;
 	u32 orig_speed_hz = ts->client->max_speed_hz;
 	u32 target_x10 = READ_ONCE(spi_flash_speed_x10);
-	u32 target_hz = target_x10 ? clamp_t(u32, target_x10, 10U, 500U) * 100000U : 0;
+	u32 target_hz = target_x10 ? clamp_t(u32, target_x10, 10U, 2000U) * 100000U : 0;
 
 	if (target_hz > 0 && target_hz != orig_speed_hz) {
+		int setup_ret;
 		ts->client->max_speed_hz = target_hz;
-		if (spi_setup(ts->client) == 0) {
-			NVT_LOG("SPI speed changed for fw download: %u.%u MHz -> %u.%u MHz (%u Hz)\n",
-				orig_speed_hz / 1000000U, (orig_speed_hz % 1000000U) / 100000U,
-				ts->client->max_speed_hz / 1000000U, (ts->client->max_speed_hz % 1000000U) / 100000U,
-				ts->client->max_speed_hz);
-		} else {
-			NVT_ERR("SPI setup failed for %u Hz, keeping %u Hz\n",
-				target_hz, orig_speed_hz);
-			ts->client->max_speed_hz = orig_speed_hz;
-		}
+		setup_ret = spi_setup(ts->client);
+		NVT_LOG("SPI speed set for fw download: %u.%u MHz -> %u.%u MHz (%u Hz, setup_ret=%d)\n",
+			orig_speed_hz / 1000000U, (orig_speed_hz % 1000000U) / 100000U,
+			ts->client->max_speed_hz / 1000000U, (ts->client->max_speed_hz % 1000000U) / 100000U,
+			ts->client->max_speed_hz, setup_ret);
 	}
 
 	do_gettimeofday(&start);
 
 	while (1) {
 		if (retry > 0) {
-			u32 fallback_hz = orig_speed_hz;
-			if (retry == 1 && target_hz > 20000000U)
-				fallback_hz = 20000000U;
-			else if (retry <= 2 && target_hz > 10000000U)
-				fallback_hz = 10000000U;
+			u32 fallback_hz = 20000000U;
 
 			if (ts->client->max_speed_hz != fallback_hz) {
 				NVT_ERR("Retry %u: falling back SPI speed to %u Hz\n",
 					retry, fallback_hz);
 				ts->client->max_speed_hz = fallback_hz;
 				spi_setup(ts->client);
+			}
+			if (READ_ONCE(fw_chunk_kb) > 63U) {
+				WRITE_ONCE(fw_chunk_kb, 63U);
+				NVT_ERR("Retry %u: falling back fw_chunk_kb to stock 63 KB\n", retry);
 			}
 			/* Persist fallback to 20.0 MHz (200) after 2 consecutive CRC failures */
 			if (++fw_crc_fail_streak >= 2U) {
@@ -997,7 +1001,6 @@ download_fail:
 		kfree(bin_map);
 		bin_map = NULL;
 	}
-
 
 	update_firmware_release();
 request_firmware_fail:
