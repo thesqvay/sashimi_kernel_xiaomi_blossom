@@ -101,8 +101,8 @@ int cm_mgr_use_cpu_to_dram_map_new;
 int cpu_power_bcpu_weight_max = 100;
 int cpu_power_bcpu_weight_min = 100;
 int cm_mgr_cpu_map_dram_enable = 1;
-int cm_mgr_cpu_map_emi_opp = 0;
-int cm_mgr_cpu_map_skip_cpu_opp = 5;
+int cm_mgr_cpu_map_emi_opp = 1;
+int cm_mgr_cpu_map_skip_cpu_opp = 2;
 
 static int cm_mgr_fb_notifier_callback(struct notifier_block *self,
 		unsigned long event, void *data)

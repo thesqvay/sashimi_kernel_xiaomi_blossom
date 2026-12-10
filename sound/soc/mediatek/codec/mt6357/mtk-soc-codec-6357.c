@@ -3030,8 +3030,6 @@ static void Audio_Amp_Change(int channels, bool enable)
 			headset_volume_ramp(DL_GAIN_N_40DB,
 					    mCodec_data->mAudio_Ana_Volume
 						[AUDIO_ANALOG_VOLUME_HPOUTL]);
-			/* Re-enable hardware Zero-Crossing Detection after initial ramp */
-			Hp_Zcd_Enable(true);
 			/* Disable HP aux output stage */
 			Ana_Set_Reg(AUDDEC_ANA_CON1, 0x77c3, 0xffff);
 			/* Unshort HP main output to HP aux output stage */
@@ -3463,8 +3461,6 @@ static void Voice_Amp_Change(bool enable)
 			Ana_Set_Reg(AUDDEC_ANA_CON7, 0xa8, 0xff);
 			/* Disable IBIST */
 			Ana_Set_Reg(AUDDEC_ANA_CON10, 0x1 << 8, 0x1 << 8);
-			/* Disable AUD_ZCD */
-			Hp_Zcd_Enable(false);
 			/* Disable NV regulator (-1.2V) */
 			Ana_Set_Reg(AUDDEC_ANA_CON13, 0x0, 0x1);
 			/* Disable cap-less LDOs (1.5V) */
@@ -3839,8 +3835,6 @@ static void Headset_Speaker_Amp_Change(bool enable)
 		headset_volume_ramp(DL_GAIN_N_40DB,
 				    mCodec_data->mAudio_Ana_Volume
 					[AUDIO_ANALOG_VOLUME_HPOUTL]);
-		/* Re-enable hardware ZCD after initial volume ramp */
-		Hp_Zcd_Enable(true);
 		Ana_Set_Reg(AUDDEC_ANA_CON1, 0x77c3, 0x00ff);
 		Ana_Set_Reg(AUDDEC_ANA_CON1, 0x7703, 0x00ff);
 		udelay(100);
@@ -4319,7 +4313,7 @@ static int apply_n12db_get(struct snd_kcontrol *kcontrol,
 static int apply_n12db_set(struct snd_kcontrol *kcontrol,
 			    struct snd_ctl_elem_value *ucontrol)
 {
-	apply_n12db_gain = false;
+	apply_n12db_gain = ucontrol->value.integer.value[0];
 	pr_debug("%s(), hp_impedance = %ld\n",
 		 __func__, ucontrol->value.integer.value[0]);
 	return 0;

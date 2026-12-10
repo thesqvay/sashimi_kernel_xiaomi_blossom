@@ -431,7 +431,7 @@ static struct sched_entity
 	while (num_tasks && se) {
 		if (entity_is_task(se) &&
 		    cpumask_intersects(target_mask,
-				       &(task_of(se)->cpus_allowed))) {
+				       task_of(se)->cpus_ptr)) {
 			struct task_struct *p;
 
 			p = task_of(se);
@@ -509,7 +509,7 @@ slowest_domain_idle_prefer_pull(int this_cpu, struct task_struct **p,
 				check_min_cap, &backup_task, &backup_cpu);
 			if (se && entity_is_task(se) &&
 			    cpumask_test_cpu(this_cpu,
-					     &(task_of(se))->cpus_allowed)) {
+					     task_of(se)->cpus_ptr)) {
 				selected = 1;
 				/* get task and selection inside rq lock  */
 				*p = task_of(se);
@@ -581,7 +581,7 @@ fastest_domain_idle_prefer_pull(int this_cpu, struct task_struct **p,
 				check_min_cap, &backup_task, &backup_cpu);
 			if (se && entity_is_task(se) &&
 			    cpumask_test_cpu(this_cpu,
-					     &(task_of(se))->cpus_allowed)) {
+					     task_of(se)->cpus_ptr)) {
 				selected = 1;
 				/* get task and selection inside rq lock  */
 				*p = task_of(se);
@@ -628,7 +628,7 @@ fastest_domain_idle_prefer_pull(int this_cpu, struct task_struct **p,
 
 			if (se && entity_is_task(se) &&
 			    cpumask_test_cpu(this_cpu,
-					     &(task_of(se)->cpus_allowed))) {
+					     task_of(se)->cpus_ptr)) {
 				selected = 1;
 				/* get task and selection inside rq lock  */
 				*p = task_of(se);
@@ -697,7 +697,7 @@ fastest_domain_idle_prefer_pull(int this_cpu, struct task_struct **p,
 			if (se && entity_is_task(se) &&
 			     (uclamp_task(task_of(se)) >= target_capacity) &&
 			     cpumask_test_cpu(this_cpu,
-					      &((task_of(se))->cpus_allowed))) {
+					      task_of(se)->cpus_ptr)) {
 				selected = 1;
 				/* get task and selection inside rq lock  */
 				*p = task_of(se);

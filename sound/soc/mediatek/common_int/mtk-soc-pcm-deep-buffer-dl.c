@@ -69,7 +69,7 @@ static bool vcore_dvfs_enable;
 /*
  *    function implementation
  */
-static int deep_buffer_dl_hdoutput = 1;
+static int deep_buffer_dl_hdoutput;
 static bool mPrepareDone;
 static const void *irq_user_id;
 static unsigned int irq_cnt;
@@ -423,17 +423,8 @@ static int mtk_deep_buffer_dl_prepare(struct snd_pcm_substream *substream)
 				     deep_buffer_dl_hdoutput, mI2SWLen);
 			SetI2SDacEnable(true);
 		} else {
-			unsigned int cur_sr = (Afe_Get_Reg(AFE_I2S_CON1) >> 8) & 0xf;
-			unsigned int req_sr = SampleRateTransform(
-				substream->runtime->rate,
-				Soc_Aud_Digital_Block_I2S_OUT_DAC);
-
 			SetMemoryPathEnable(Soc_Aud_Digital_Block_I2S_OUT_DAC,
 					    true);
-			if (cur_sr != req_sr)
-				SetI2SDacOut(substream->runtime->rate,
-					     deep_buffer_dl_hdoutput,
-					     mI2SWLen);
 		}
 
 		EnableAfe(true);

@@ -268,9 +268,9 @@ firmware_class.path=/vendor/firmware";
 			compatible = "arm,cortex-a53";
 			reg = <0x000>;
 			enable-method = "psci";
-			clock-frequency = <2101000000>;
+			clock-frequency = <2401000000>;
 			operating-points-v2 = <&cluster0_opp>;
-			dynamic-power-coefficient = <145>;
+			dynamic-power-coefficient = <275>;
 			capacity-dmips-mhz = <1024>;
 			cpu-idle-states = <&STANDBY &MCDI_CPU &MCDI_CLUSTER>,
 				<&SODI &SODI3 &DPIDLE &SUSPEND>;
@@ -281,9 +281,9 @@ firmware_class.path=/vendor/firmware";
 			compatible = "arm,cortex-a53";
 			reg = <0x001>;
 			enable-method = "psci";
-			clock-frequency = <2101000000>;
+			clock-frequency = <2401000000>;
 			operating-points-v2 = <&cluster0_opp>;
-			dynamic-power-coefficient = <145>;
+			dynamic-power-coefficient = <275>;
 			capacity-dmips-mhz = <1024>;
 			cpu-idle-states = <&STANDBY &MCDI_CPU &MCDI_CLUSTER>,
 				<&SODI &SODI3 &DPIDLE &SUSPEND>;
@@ -294,9 +294,9 @@ firmware_class.path=/vendor/firmware";
 			compatible = "arm,cortex-a53";
 			reg = <0x002>;
 			enable-method = "psci";
-			clock-frequency = <2101000000>;
+			clock-frequency = <2401000000>;
 			operating-points-v2 = <&cluster0_opp>;
-			dynamic-power-coefficient = <145>;
+			dynamic-power-coefficient = <275>;
 			capacity-dmips-mhz = <1024>;
 			cpu-idle-states = <&STANDBY &MCDI_CPU &MCDI_CLUSTER>,
 				<&SODI &SODI3 &DPIDLE &SUSPEND>;
@@ -307,9 +307,9 @@ firmware_class.path=/vendor/firmware";
 			compatible = "arm,cortex-a53";
 			reg = <0x003>;
 			enable-method = "psci";
-			clock-frequency = <2101000000>;
+			clock-frequency = <2401000000>;
 			operating-points-v2 = <&cluster0_opp>;
-			dynamic-power-coefficient = <145>;
+			dynamic-power-coefficient = <275>;
 			capacity-dmips-mhz = <1024>;
 			cpu-idle-states = <&STANDBY &MCDI_CPU &MCDI_CLUSTER>,
 				<&SODI &SODI3 &DPIDLE &SUSPEND>;
@@ -320,10 +320,10 @@ firmware_class.path=/vendor/firmware";
 			compatible = "arm,cortex-a53";
 			reg = <0x100>;
 			enable-method = "psci";
-			clock-frequency = <1500000000>;
+			clock-frequency = <1800000000>;
 			operating-points-v2 = <&cluster1_opp>;
 			dynamic-power-coefficient = <85>;
-			capacity-dmips-mhz = <731>;
+			capacity-dmips-mhz = <801>;
 			cpu-idle-states = <&STANDBY &MCDI_CPU &MCDI_CLUSTER>,
 				<&SODI &SODI3 &DPIDLE &SUSPEND>;
 		};
@@ -333,10 +333,10 @@ firmware_class.path=/vendor/firmware";
 			compatible = "arm,cortex-a53";
 			reg = <0x101>;
 			enable-method = "psci";
-			clock-frequency = <1500000000>;
+			clock-frequency = <1800000000>;
 			operating-points-v2 = <&cluster1_opp>;
 			dynamic-power-coefficient = <85>;
-			capacity-dmips-mhz = <731>;
+			capacity-dmips-mhz = <801>;
 			cpu-idle-states = <&STANDBY &MCDI_CPU &MCDI_CLUSTER>,
 				<&SODI &SODI3 &DPIDLE &SUSPEND>;
 		};
@@ -346,10 +346,10 @@ firmware_class.path=/vendor/firmware";
 			compatible = "arm,cortex-a53";
 			reg = <0x102>;
 			enable-method = "psci";
-			clock-frequency = <1500000000>;
+			clock-frequency = <1800000000>;
 			operating-points-v2 = <&cluster1_opp>;
 			dynamic-power-coefficient = <85>;
-			capacity-dmips-mhz = <731>;
+			capacity-dmips-mhz = <801>;
 			cpu-idle-states = <&STANDBY &MCDI_CPU &MCDI_CLUSTER>,
 				<&SODI &SODI3 &DPIDLE &SUSPEND>;
 		};
@@ -359,10 +359,10 @@ firmware_class.path=/vendor/firmware";
 			compatible = "arm,cortex-a53";
 			reg = <0x103>;
 			enable-method = "psci";
-			clock-frequency = <1500000000>;
+			clock-frequency = <1800000000>;
 			operating-points-v2 = <&cluster1_opp>;
 			dynamic-power-coefficient = <85>;
-			capacity-dmips-mhz = <731>;
+			capacity-dmips-mhz = <801>;
 			cpu-idle-states = <&STANDBY &MCDI_CPU &MCDI_CLUSTER>,
 				<&SODI &SODI3 &DPIDLE &SUSPEND>;
 		};
@@ -405,57 +405,57 @@ firmware_class.path=/vendor/firmware";
 			STANDBY: standby {
 				compatible = "arm,idle-state";
 				arm,psci-suspend-param = <0x00000001>;
-				entry-latency-us = <150>;
-				exit-latency-us = <150>;
-				min-residency-us = <400>;
+				entry-latency-us = <600>;
+				exit-latency-us = <600>;
+				min-residency-us = <1200>;
 			};
 
 			MCDI_CPU: mcdi-cpu {
 				compatible = "arm,idle-state";
 				arm,psci-suspend-param = <0x00010001>;
-				entry-latency-us = <150>;
-				exit-latency-us = <150>;
-				min-residency-us = <400>;
+				entry-latency-us = <600>;
+				exit-latency-us = <600>;
+				min-residency-us = <1200>;
 			};
 
 			MCDI_CLUSTER: mcdi-cluster {
 				compatible = "arm,idle-state";
 				arm,psci-suspend-param = <0x01010001>;
-				entry-latency-us = <150>;
-				exit-latency-us = <150>;
-				min-residency-us = <400>;
+				entry-latency-us = <600>;
+				exit-latency-us = <600>;
+				min-residency-us = <1200>;
 			};
 
 			SODI: sodi {
 				compatible = "arm,idle-state";
 				arm,psci-suspend-param = <0x01010002>;
-				entry-latency-us = <350>;
-				exit-latency-us = <450>;
-				min-residency-us = <900>;
+				entry-latency-us = <800>;
+				exit-latency-us = <1000>;
+				min-residency-us = <2000>;
 			};
 
 			SODI3: sodi3 {
 				compatible = "arm,idle-state";
 				arm,psci-suspend-param = <0x01010003>;
-				entry-latency-us = <350>;
-				exit-latency-us = <450>;
-				min-residency-us = <900>;
+				entry-latency-us = <800>;
+				exit-latency-us = <1000>;
+				min-residency-us = <2000>;
 			};
 
 			DPIDLE: dpidle {
 				compatible = "arm,idle-state";
 				arm,psci-suspend-param = <0x01010004>;
-				entry-latency-us = <350>;
-				exit-latency-us = <450>;
-				min-residency-us = <900>;
+				entry-latency-us = <800>;
+				exit-latency-us = <1000>;
+				min-residency-us = <2000>;
 			};
 
 			SUSPEND: suspend {
 				compatible = "arm,idle-state";
 				arm,psci-suspend-param = <0x01010005>;
-				entry-latency-us = <350>;
-				exit-latency-us = <450>;
-				min-residency-us = <900>;
+				entry-latency-us = <800>;
+				exit-latency-us = <1000>;
+				min-residency-us = <2000>;
 			};
 		};
 	};
@@ -3868,9 +3868,9 @@ firmware_class.path=/vendor/firmware";
 				<&dvfsrc_freq_opp1>,
 				<&dvfsrc_freq_opp2>;
 		cm_mgr,cp_down = <100 100>;
-		cm_mgr,cp_up = <250 250>;
-		cm_mgr,dt_down = <10 10>;
-		cm_mgr,dt_up = <0 0>;
+		cm_mgr,cp_up = <100 100>;
+		cm_mgr,dt_down = <0 3>;
+		cm_mgr,dt_up = <0 3>;
 		cm_mgr,vp_down = <100 100>;
 		cm_mgr,vp_up = <100 100>;
 
@@ -3878,8 +3878,11 @@ firmware_class.path=/vendor/firmware";
 		/* cpu_power_bcpu_weight_max = <100>; */
 		/* cpu_power_bcpu_weight_min = <100>; */
 
-		use_cpu_to_dram_map = "enable";
-		use_cpu_to_dram_map_new = "enable";
+		/* use_cpu_to_dram_map = "enable"; */
+		/* cm_mgr_cpu_opp_to_dram = <0 0 0 0 1 1 1 1 */
+					/* 1 2 2 2 2 2 2 2>; */
+
+		/* use_cpu_to_dram_map_new = "enable"; */
 	};
 
 	dram_ctrl {

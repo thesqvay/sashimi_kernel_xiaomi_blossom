@@ -6,15 +6,19 @@ permissions:
   contents: read
 
 env:
-  KERNEL_ARCH: arm64
-  KERNEL_DEFCONFIG: blossom_defconfig
+  ARCH: arm64
+  SUBARCH: arm64
   CLANG_DIR: /tmp/neutron-clang
-  NEUTRON_TAG: latest
   CCACHE_DIR: /home/runner/.ccache
-  OPT_FLAGS: -O3
-  LINK_FLAGS: --lto-O3
-  WARN_FLAGS: -Wno-unknown-warning-option -Wno-error=implicit-function-declaration -Wno-error=implicit-int -Wno-error=int-conversion -Wno-error=incompatible-function-pointer-types -Wno-error=unused-but-set-variable -Wno-error=deprecated-non-prototype -Wno-error=enum-conversion
-  BUILD_TAG: O3
+  WARN_FLAGS: >-
+    -Wno-unknown-warning-option
+    -Wno-error=implicit-function-declaration
+    -Wno-error=implicit-int
+    -Wno-error=int-conversion
+    -Wno-error=incompatible-function-pointer-types
+    -Wno-error=unused-but-set-variable
+    -Wno-error=deprecated-non-prototype
+    -Wno-error=enum-conversion
 
 jobs:
   build:
@@ -29,107 +33,67 @@ jobs:
           lfs: false
           persist-credentials: false
 
-      - name: KernelSU
-        run: |
-          set -euo pipefail
-          test -f drivers/kernelsu/Kconfig
-
       - name: Install dependencies
         run: |
           set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
-            bc build-essential binutils bison flex \
-            libelf-dev libssl-dev libncurses-dev \
-            cpio ca-certificates curl git ccache kmod \
-            python3 perl rsync xz-utils zstd
-          sudo apt-get clean
-          sudo rm -rf /var/lib/apt/lists/*
+            bc build-essential bison flex libelf-dev libssl-dev \
+            cpio ca-certificates curl git ccache kmod python3 rsync xz-utils zstd
 
       - name: Setup Neutron Clang
         run: |
           set -euo pipefail
           mkdir -p "$CLANG_DIR"
           cd "$CLANG_DIR"
-          curl -fL --retry 3 "https://raw.githubusercontent.com/Neutron-Toolchains/antman/main/antman" -o antman
-          chmod +x antman
-          bash ./antman -S="$NEUTRON_TAG" --noconfirm --noprogress
+          curl -fsSL --retry 3 "https://raw.githubusercontent.com/Neutron-Toolchains/antman/main/antman" -o antman
+          bash ./antman -S=latest --noconfirm --noprogress
           echo "$CLANG_DIR/bin" >> "$GITHUB_PATH"
-          export PATH="$CLANG_DIR/bin:$PATH"
-          bash ./antman -I || true
-          clang --version
-          ld.lld --version
 
       - name: Cache
         uses: actions/cache@v4
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: ccache-${{ runner.os }}-${{ env.NEUTRON_TAG }}-${{ hashFiles('.github/workflows/build.yml', 'arch/arm64/configs/blossom_defconfig', 'Makefile', 'arch/arm64/Makefile') }}
+          key: ccache-${{ runner.os }}-${{ hashFiles('.github/workflows/build.yml', 'arch/arm64/configs/blossom_defconfig', 'Makefile', 'arch/arm64/Makefile') }}
 
       - name: Build
         run: |
           set -euo pipefail
-          exec > >(tee -a build.log) 2>&1
-
           export PATH="$CLANG_DIR/bin:$PATH"
-          export ARCH="$KERNEL_ARCH"
-          export SUBARCH="$KERNEL_ARCH"
           export KBUILD_BUILD_USER="builder"
           export KBUILD_BUILD_HOST="github"
           export KBUILD_BUILD_TIMESTAMP="Thu Jan  1 00:00:00 UTC 1970"
-          export KBUILD_LDFLAGS="${LINK_FLAGS}"
-
-          export CCACHE_DIR="$CCACHE_DIR"
           export CCACHE_COMPILERCHECK=content
           export CCACHE_CPP2=yes
           export CCACHE_SLOPPINESS=time_macros,locale,file_macro,include_file_mtime,system_headers
-          ccache -M 8G
-          ccache -z
+          ccache -M 8G >/dev/null
 
           TC=(
             CC="ccache clang"
-            LD=ld.lld
-            AR=llvm-ar
-            NM=llvm-nm
-            STRIP=llvm-strip
-            OBJCOPY=llvm-objcopy
-            OBJDUMP=llvm-objdump
-            OBJSIZE=llvm-size
-            READELF=llvm-readelf
-            HOSTCC=clang
-            HOSTCXX=clang++
-            HOSTAR=llvm-ar
-            HOSTLD=ld.lld
+            LLVM=1
+            LLVM_IAS=1
             CLANG_TRIPLE=aarch64-linux-gnu-
             CROSS_COMPILE=aarch64-linux-gnu-
             CROSS_COMPILE_ARM32=arm-linux-gnueabi-
             CROSS_COMPILE_COMPAT=arm-linux-gnueabi-
-            LLVM_IAS=1
           )
 
-          make O=out ARCH="$ARCH" "${TC[@]}" "$KERNEL_DEFCONFIG"
-          make O=out ARCH="$ARCH" "${TC[@]}" olddefconfig
-
-          make -j"$(nproc)" O=out ARCH="$ARCH" "${TC[@]}" \
-            KCFLAGS="$OPT_FLAGS $WARN_FLAGS" \
-            Image.gz-dtb dtbs
-
-          ccache -s
+          make O=out "${TC[@]}" blossom_defconfig
+          make O=out "${TC[@]}" olddefconfig
+          make -j"$(nproc)" O=out "${TC[@]}" KCFLAGS="$WARN_FLAGS" Image.gz-dtb dtbs
 
       - name: Package
         run: |
           set -euo pipefail
-          IMAGE="out/arch/$KERNEL_ARCH/boot/Image.gz-dtb"
+          IMAGE="out/arch/arm64/boot/Image.gz-dtb"
           test -s "$IMAGE"
-          ls -lh "$IMAGE"
 
           git clone --depth=1 -b nadeko "https://github.com/dre698/AnyKernel3.git" anykernel
           cp "$IMAGE" anykernel/Image.gz-dtb
-          find "out/arch/$KERNEL_ARCH/boot/dts/mediatek" -name '*.dtb' -exec cat {} + > anykernel/dtb
+          find "out/arch/arm64/boot/dts/mediatek" -name '*.dtb' -exec cat {} + > anykernel/dtb
           test -s anykernel/dtb
           cd anykernel
-          rm -f zImage Image Image.gz
-          rm -rf .git .github README.md
+          rm -rf .git .github README.md zImage Image Image.gz
 
           cat > anykernel.sh << 'AKEOF'
           properties() { '
@@ -154,21 +118,12 @@ jobs:
           write_boot;
           AKEOF
 
-          zip -r9 "../Sashimi-$BUILD_TAG-${{ github.run_number }}-$(date -u +%y%m%d-%H%M).zip" .
+          zip -rq9 "../Sashimi-Plus-${{ github.run_number }}-$(date -u +%y%m%d-%H%M).zip" .
 
       - name: Upload
-        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: Sashimi-${{ env.BUILD_TAG }}-${{ github.run_number }}
-          path: |
-            Sashimi-*.zip
-            build.log
-            out/.config
+          name: Sashimi-Plus-${{ github.run_number }}
+          path: Sashimi-Plus-*.zip
           compression-level: 1
-          if-no-files-found: warn
           retention-days: 7
-
-      - name: Cleanup
-        if: always()
-        run: rm -rf out/ anykernel/
