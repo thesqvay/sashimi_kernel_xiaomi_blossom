@@ -1390,6 +1390,8 @@ static int high_cell_limit = 45;
 static int high_area_percent = 65;
 static int low_cell_limit = -12;
 static int low_area_percent = 45;
+static int high_peak_limit = 85;
+static unsigned int peak_confirm_count = 2;
 
 static struct kobject *nvt_dm_mod_kobj;
 static struct kobject *nvt_dm_params_kobj;
@@ -1529,6 +1531,8 @@ NVT_INT_ATTR(high_area_percent, high_area_percent, 1, 100);
 NVT_INT_ATTR(low_avg_limit, low_avg_limit, -2000, -1);
 NVT_INT_ATTR(low_cell_limit, low_cell_limit, -2000, -1);
 NVT_INT_ATTR(low_area_percent, low_area_percent, 1, 100);
+NVT_INT_ATTR(high_peak_limit, high_peak_limit, 10, 4000);
+NVT_UINT_ATTR(peak_confirm_count, peak_confirm_count, 1U, 20U);
 
 static struct kobj_attribute nvt_attr_fifo_fast_read =
 	__ATTR(fifo_fast_read, 0644, fifo_fast_read_show, fifo_fast_read_store);
@@ -1656,6 +1660,8 @@ static struct attribute *nvt_dm_attrs[] = {
 	&nvt_attr_low_avg_limit.attr,
 	&nvt_attr_low_cell_limit.attr,
 	&nvt_attr_low_area_percent.attr,
+	&nvt_attr_high_peak_limit.attr,
+	&nvt_attr_peak_confirm_count.attr,
 	&nvt_attr_touch_stats.attr,
 	&nvt_attr_spi_read_stats.attr,
 	&nvt_attr_expected_frame_period_us.attr,
@@ -1846,8 +1852,12 @@ static int nvt_check_diff_drift(void)
 	int n_val = READ_ONCE(low_cell_limit);
 	int n_pct = clamp(READ_ONCE(low_area_percent), 1, 100);
 	int n_avg = READ_ONCE(low_avg_limit);
+	int pk_hi = READ_ONCE(high_peak_limit);
+	unsigned int pk_need = clamp_t(unsigned int, READ_ONCE(peak_confirm_count), 1U, 20U);
+	static unsigned int diff_peak_streak;
 	bool log_sum = READ_ONCE(debug_logs);
 	bool is_drift = false;
+	bool is_peak_drift = false;
 	ktime_t t_start, t_mode_in, t_read_done, t_end;
 	s64 elapsed_us = 0, in_us = 0, read_us = 0, out_us = 0;
 	if (total <= 0 || total > 1024)
@@ -1966,15 +1976,24 @@ out_bus:
 		return -EIO;
 	}
 
+	if (max_val >= pk_hi) {
+		if (++diff_peak_streak >= pk_need)
+			is_peak_drift = true;
+	} else {
+		diff_peak_streak = 0;
+	}
+
 	if ((pos_cnt * 100 >= total * p_pct) || (avg_val >= p_avg) ||
-	    (neg_cnt * 100 >= total * n_pct) || (avg_val <= n_avg))
+	    (neg_cnt * 100 >= total * n_pct) || (avg_val <= n_avg) ||
+	    is_peak_drift)
 		is_drift = true;
 
 	if (is_drift) {
 		diff_drift_streak++;
+		diff_peak_streak = 0;
 		if (log_sum)
-			NVT_ERR("nvt_drift_monitor: DRIFT DETECTED DIFF[avg=%d, min=%d, max=%d, pos=%d/%d, neg=%d/%d] pipe=%u fw=0x%02X pid=%04X streak=%d took=%lldus(in=%lld,read=%lld,out=%lld) -> recovering\n",
-				avg_val, min_val, max_val, pos_cnt, total, neg_cnt, total, pipe, ts->fw_ver, ts->nvt_pid, diff_drift_streak, elapsed_us, in_us, read_us, out_us);
+			NVT_ERR("nvt_drift_monitor: DRIFT DETECTED%s DIFF[avg=%d, min=%d, max=%d, pos=%d/%d, neg=%d/%d] pipe=%u fw=0x%02X pid=%04X streak=%d took=%lldus(in=%lld,read=%lld,out=%lld) -> recovering\n",
+				is_peak_drift ? "(PEAK)" : "", avg_val, min_val, max_val, pos_cnt, total, neg_cnt, total, pipe, ts->fw_ver, ts->nvt_pid, diff_drift_streak, elapsed_us, in_us, read_us, out_us);
 		return 1;
 	}
 
