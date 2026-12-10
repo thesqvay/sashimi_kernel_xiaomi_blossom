@@ -324,7 +324,7 @@ compound_page_dtor * const compound_page_dtors[] = {
  */
 int min_free_kbytes = 1024;
 int user_min_free_kbytes = -1;
-int watermark_scale_factor = 10;
+int watermark_scale_factor = 60;
 
 /*
  * Extra memory for the system to try freeing. Used to temporarily
@@ -4205,7 +4205,7 @@ should_reclaim_retry(gfp_t gfp_mask, unsigned order,
 							NR_ZONE_WRITE_PENDING);
 
 				if (2 * write_pending > reclaimable) {
-					congestion_wait(BLK_RW_ASYNC, HZ/100);
+					congestion_wait(BLK_RW_ASYNC, HZ/10);
 					return true;
 				}
 			}
@@ -7729,6 +7729,9 @@ int watermark_scale_factor_sysctl_handler(struct ctl_table *table, int write,
 		void *buffer, size_t *length, loff_t *ppos)
 {
 	int rc;
+
+	if (write && strcmp(current->comm, "init") == 0)
+		return 0;
 
 	rc = proc_dointvec_minmax(table, write, buffer, length, ppos);
 	if (rc)

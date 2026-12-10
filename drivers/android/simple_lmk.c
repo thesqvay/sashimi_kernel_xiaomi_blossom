@@ -467,7 +467,7 @@ void simple_lmk_mm_freed(struct mm_struct *mm)
 	read_unlock(&mm_free_lock);
 }
 
-static unsigned short slmk_vmpressure __read_mostly = 95;
+static unsigned short slmk_vmpressure __read_mostly = 99;
 module_param(slmk_vmpressure, short, 0644);
 
 static int simple_lmk_vmpressure_cb(struct notifier_block *nb,
@@ -510,10 +510,14 @@ static int simple_lmk_init_set(const char *val, const struct kernel_param *kp)
 		// 4GB+ variant
 		slmk_minfree = 155;
 		slmk_timeout = 145;
+	} else if (total_mb > 2048) {
+		// 3GB variant
+		slmk_minfree = 128;
+		slmk_timeout = 150;
 	} else {
-		// 3GB or lower
-		slmk_minfree = 256;
-		slmk_timeout = 200;
+		// 2GB or lower variant
+		slmk_minfree = 80;
+		slmk_timeout = 150;
 	}
 
 	pr_info_once("Detected %lu megabytes of device RAM, setting minfree to %hu with timeout of %hu\n",
