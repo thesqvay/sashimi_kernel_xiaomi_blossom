@@ -1714,9 +1714,14 @@ static int nvt_do_fw_recovery(const char *reason, bool verbose)
 	if (!bTouchIsAwake)
 		return -EAGAIN;
 
+	ktime_t r_t0, r_t_prep, r_t_rst, r_t_fw, r_t_rek, r_t_end;
+	s64 r_prep_us = 0, r_rst_us = 0, r_fw_us = 0, r_rek_us = 0, r_irq_us = 0, r_tot_us = 0;
+	bool r_did_work = false;
+
 	if (atomic_xchg(&recovery_in_progress, 1))
 		return -EBUSY;
 
+	r_t0 = ktime_get();
 	was_irq_enabled = READ_ONCE(ts->irq_enabled);
 	if (was_irq_enabled)
 		nvt_irq_enable(false);
@@ -1736,30 +1741,49 @@ static int nvt_do_fw_recovery(const char *reason, bool verbose)
 		goto out_unlock;
 	}
 
+	r_did_work = true;
 	nvt_release_all_fingers();
+	r_t_prep = ktime_get();
 	nvt_hw_reset_pulse();
+	r_t_rst = ktime_get();
 
 	ret = nvt_update_firmware(ts->boot_update_firmware_name);
+	r_t_fw = ktime_get();
 	if (ret == 0)
 		ret = nvt_check_fw_reset_state(RESET_STATE_REK);
+	r_t_rek = ktime_get();
+
+	r_prep_us = ktime_us_delta(r_t_prep, r_t0);
+	r_rst_us = ktime_us_delta(r_t_rst, r_t_prep);
+	r_fw_us = ktime_us_delta(r_t_fw, r_t_rst);
+	r_rek_us = ktime_us_delta(r_t_rek, r_t_fw);
 
 	last_fw_recovery_jiffies = jiffies;
 	if (ret) {
 		recovery_backoff_ms = min(recovery_backoff_ms * 2U, 8000U);
-		if (verbose)
-			NVT_ERR("nvt: %s firmware recovery failed (%d), next backoff=%ums\n",
-				reason, ret, recovery_backoff_ms);
 	} else {
 		recovery_backoff_ms = 500U;
-		if (verbose)
-			NVT_LOG("nvt: %s firmware recovery completed\n", reason);
 	}
 
 out_unlock:
-	if (was_irq_enabled && bTouchIsAwake)
-		nvt_irq_enable(true);
+	{
+		ktime_t r_t_irq0 = ktime_get();
+		if (was_irq_enabled && bTouchIsAwake)
+			nvt_irq_enable(true);
+		r_t_end = ktime_get();
+		r_irq_us = ktime_us_delta(r_t_end, r_t_irq0);
+		r_tot_us = ktime_us_delta(r_t_end, r_t0);
+	}
 	mutex_unlock(&ts->lock);
 	atomic_set(&recovery_in_progress, 0);
+	if (r_did_work && verbose) {
+		if (ret)
+			NVT_ERR("nvt: %s firmware recovery failed (%d) took=%lldus(prep=%lld,rst=%lld,fw=%lld,rek=%lld,irq_on=%lld), next backoff=%ums\n",
+				reason, ret, r_tot_us, r_prep_us, r_rst_us, r_fw_us, r_rek_us, r_irq_us, recovery_backoff_ms);
+		else
+			NVT_LOG("nvt: %s firmware recovery completed took=%lldus(prep=%lld,rst=%lld,fw=%lld,rek=%lld,irq_on=%lld)\n",
+				reason, r_tot_us, r_prep_us, r_rst_us, r_fw_us, r_rek_us, r_irq_us);
+	}
 	return ret;
 }
 
@@ -1839,7 +1863,7 @@ extern int32_t nvt_read_mdata(uint32_t xdata_addr, uint32_t xdata_btn_addr);
 extern int32_t nvt_get_mdata(int32_t *buf, uint8_t *m_x_num, uint8_t *m_y_num);
 
 /* Returns: 1 = drift detected, 0 = ok, <0 = invalid/error measurement */
-static int nvt_check_diff_drift(void)
+static int nvt_check_diff_drift(s64 lock_wait_us)
 {
 	int total = ts->x_num * ts->y_num;
 	int i, pos_cnt = 0, neg_cnt = 0, corrupt_cnt = 0, ret = 0;
@@ -1858,7 +1882,8 @@ static int nvt_check_diff_drift(void)
 	bool log_sum = READ_ONCE(debug_logs);
 	bool is_drift = false;
 	bool is_peak_drift = false;
-	ktime_t t_start, t_mode_in, t_read_done, t_end;
+	ktime_t t_entry, t_start, t_cmd_done, t_mode_in, t_pipe_done, t_spi_done, t_read_done, t_end;
+	s64 wfrm_us = 0, cmd_us = 0, adc_us = 0, pipe_us = 0, spi_rd_us = 0, dec_us = 0;
 	s64 elapsed_us = 0, in_us = 0, read_us = 0, out_us = 0;
 	if (total <= 0 || total > 1024)
 		return -EINVAL;
@@ -1866,6 +1891,7 @@ static int nvt_check_diff_drift(void)
 	if (atomic_read(&recovery_in_progress))
 		return -EBUSY;
 
+	t_entry = ktime_get();
 	if (time_before(jiffies, READ_ONCE(nvt_last_frame_irq_jiffies) + msecs_to_jiffies(25))) {
 		atomic_set(&nvt_wait_frame_end, 1);
 		wait_event_timeout(nvt_frame_end_wq,
@@ -1877,6 +1903,7 @@ static int nvt_check_diff_drift(void)
 	}
 
 	t_start = ktime_get();
+	wfrm_us = ktime_us_delta(t_start, t_entry);
 	{
 		uint8_t cmd_buf[3] = { EVENT_MAP_HOST_CMD, TEST_MODE_2, 0x00 };
 		atomic_set(&nvt_touch_irq_fired, 0);
@@ -1885,6 +1912,7 @@ static int nvt_check_diff_drift(void)
 		if (ret < 0)
 			goto out_bus;
 		ret = CTP_SPI_WRITE(ts->client, cmd_buf, 3);
+		t_cmd_done = ktime_get();
 		if (ret < 0)
 			goto out_bus;
 		ret = nvt_check_fw_status_diff();
@@ -1893,23 +1921,30 @@ static int nvt_check_diff_drift(void)
 	}
 
 	t_mode_in = ktime_get();
+	cmd_us = ktime_us_delta(t_cmd_done, t_start);
+	adc_us = ktime_us_delta(t_mode_in, t_cmd_done);
 	{
 		u64 t0 = ktime_get_ns(), t1, t2, t3;
 		unsigned long flags;
 
 		ret = nvt_get_fw_pipe();
 		t1 = ktime_get_ns();
+		t_pipe_done = ktime_get();
 		if (ret < 0)
 			goto out_bus;
 		pipe = (uint8_t)ret;
 		ret = (pipe == 0) ? nvt_read_mdata(ts->mmap->DIFF_PIPE0_ADDR, ts->mmap->DIFF_BTN_PIPE0_ADDR)
 				  : nvt_read_mdata(ts->mmap->DIFF_PIPE1_ADDR, ts->mmap->DIFF_BTN_PIPE1_ADDR);
 		t2 = ktime_get_ns();
+		t_spi_done = ktime_get();
 		if (ret < 0)
 			goto out_bus;
 
 		ret = nvt_get_mdata(nvt_diff_buf, &x_num, &y_num);
 		t3 = ktime_get_ns();
+		pipe_us = ktime_us_delta(t_pipe_done, t_mode_in);
+		spi_rd_us = ktime_us_delta(t_spi_done, t_pipe_done);
+		dec_us = ktime_us_delta(ktime_get(), t_spi_done);
 		if (ret < 0)
 			goto out_bus;
 
@@ -1992,14 +2027,14 @@ out_bus:
 		diff_drift_streak++;
 		diff_peak_streak = 0;
 		if (log_sum)
-			NVT_ERR("nvt_drift_monitor: DRIFT DETECTED%s DIFF[avg=%d, min=%d, max=%d, pos=%d/%d, neg=%d/%d] pipe=%u fw=0x%02X pid=%04X streak=%d took=%lldus(in=%lld,read=%lld,out=%lld) -> recovering\n",
-				is_peak_drift ? "(PEAK)" : "", avg_val, min_val, max_val, pos_cnt, total, neg_cnt, total, pipe, ts->fw_ver, ts->nvt_pid, diff_drift_streak, elapsed_us, in_us, read_us, out_us);
+			NVT_ERR("nvt_drift_monitor: DRIFT DETECTED%s DIFF[avg=%d, min=%d, max=%d, pos=%d/%d, neg=%d/%d] pipe=%u fw=0x%02X pid=%04X streak=%d took=%lldus(lk=%lld,wfrm=%lld,cmd=%lld,adc=%lld,pipe=%lld,rd=%lld,dec=%lld,out=%lld) -> recovering\n",
+				is_peak_drift ? "(PEAK)" : "", avg_val, min_val, max_val, pos_cnt, total, neg_cnt, total, pipe, ts->fw_ver, ts->nvt_pid, diff_drift_streak, elapsed_us + lock_wait_us + wfrm_us, lock_wait_us, wfrm_us, cmd_us, adc_us, pipe_us, spi_rd_us, dec_us, out_us);
 		return 1;
 	}
 
 	if (log_sum)
-		NVT_LOG("nvt_drift_monitor: ok DIFF[avg=%d, min=%d, max=%d, pos=%d/%d, neg=%d/%d] pipe=%u took=%lldus(in=%lld,read=%lld,out=%lld)\n",
-			avg_val, min_val, max_val, pos_cnt, total, neg_cnt, total, pipe, elapsed_us, in_us, read_us, out_us);
+		NVT_LOG("nvt_drift_monitor: ok DIFF[avg=%d, min=%d, max=%d, pos=%d/%d, neg=%d/%d] pipe=%u took=%lldus(lk=%lld,wfrm=%lld,cmd=%lld,adc=%lld,pipe=%lld,rd=%lld,dec=%lld,out=%lld)\n",
+			avg_val, min_val, max_val, pos_cnt, total, neg_cnt, total, pipe, elapsed_us + lock_wait_us + wfrm_us, lock_wait_us, wfrm_us, cmd_us, adc_us, pipe_us, spi_rd_us, dec_us, out_us);
 	diff_drift_streak = 0;
 	return 0;
 }
@@ -2018,10 +2053,15 @@ static void nvt_diff_check_func(struct work_struct *work)
 		return;
 	}
 
-	mutex_lock(&ts->lock);
-	if (bTouchIsAwake && READ_ONCE(drift_monitor_enable) && (atomic_read(&active_fingers) == 0))
-		status = nvt_check_diff_drift();
-	mutex_unlock(&ts->lock);
+	{
+		ktime_t lk_t0 = ktime_get();
+		s64 lk_us;
+		mutex_lock(&ts->lock);
+		lk_us = ktime_us_delta(ktime_get(), lk_t0);
+		if (bTouchIsAwake && READ_ONCE(drift_monitor_enable) && (atomic_read(&active_fingers) == 0))
+			status = nvt_check_diff_drift(lk_us);
+		mutex_unlock(&ts->lock);
+	}
 
 	if (status == -EINTR || status == -EBUSY) {
 		if (log_sum)
