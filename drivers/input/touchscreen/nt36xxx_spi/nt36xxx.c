@@ -1704,6 +1704,8 @@ static void nvt_hw_reset_pulse(void)
 #endif
 }
 
+static irqreturn_t nvt_ts_work_func(int irq, void *dev_id);
+
 static int nvt_do_fw_recovery(const char *reason, bool verbose)
 {
 	bool was_irq_enabled;
@@ -1780,6 +1782,8 @@ out_unlock:
 	}
 	mutex_unlock(&ts->lock);
 	atomic_set(&recovery_in_progress, 0);
+	if (was_irq_enabled && bTouchIsAwake && gpio_is_valid(ts->irq_gpio) && gpio_get_value(ts->irq_gpio) == 0)
+		nvt_ts_work_func(ts->client->irq, ts);
 	if (r_did_work && verbose) {
 		if (ret)
 			NVT_ERR("nvt: %s firmware recovery failed (%d) took=%lldus(prep=%lld,rst=%lld,fw=%lld,rek=%lld,irq_on=%lld), next backoff=%ums\n",
@@ -2056,6 +2060,8 @@ static void nvt_diff_check_func(struct work_struct *work)
 		if (bTouchIsAwake && READ_ONCE(drift_monitor_enable) && (atomic_read(&active_fingers) == 0))
 			status = nvt_check_diff_drift(lk_us);
 		mutex_unlock(&ts->lock);
+		if (bTouchIsAwake && gpio_is_valid(ts->irq_gpio) && gpio_get_value(ts->irq_gpio) == 0)
+			nvt_ts_work_func(ts->client->irq, ts);
 	}
 
 	if (status == -EINTR || status == -EBUSY) {
