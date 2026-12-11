@@ -1414,7 +1414,7 @@ static struct ctl_table vm_table[] = {
 		.data		= &page_cluster,
 		.maxlen		= sizeof(int),
 		.mode		= 0644,
-		.proc_handler	= proc_dointvec_minmax,
+		.proc_handler	= proc_dointvec_minmax_skip_init,
 		.extra1		= SYSCTL_ZERO,
 	},
 	{

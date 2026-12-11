@@ -1899,6 +1899,9 @@ static ssize_t recompress_store(struct device *dev,
 		goto release_init_lock;
 	}
 
+	{
+		int orig_nice = task_nice(current);
+		set_user_nice(current, MAX_NICE);
 	ret = len;
 	for (index = 0; index < nr_pages; index++) {
 		int err = 0;
@@ -1936,6 +1939,8 @@ next:
 	}
 
 	__free_page(page);
+	set_user_nice(current, orig_nice);
+	}
 
 release_init_lock:
 	up_read(&zram->init_lock);
