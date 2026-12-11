@@ -2010,7 +2010,7 @@ static void nvt_diff_check_func(struct work_struct *work)
 	int status = 0;
 	bool log_sum = READ_ONCE(debug_logs);
 
-	if (!bTouchIsAwake || !READ_ONCE(drift_monitor_enable))
+	if (!bTouchIsAwake || atomic_read(&nvt_fb_is_blanked) || (ts && ts->dev_pm_suspend) || !READ_ONCE(drift_monitor_enable))
 		return;
 
 	if (atomic_read(&active_fingers) > 0) {
@@ -3568,9 +3568,17 @@ Description:
 return:
 	Executive outcomes. 0---succeed.
 *******************************************************/
+static atomic_t nvt_fb_is_blanked = ATOMIC_INIT(0);
+static atomic_t nvt_early_unblank_seen = ATOMIC_INIT(1);
+
 static int32_t nvt_ts_resume(struct device *dev)
 {
 	int32_t ret = 0;
+
+	if (atomic_read(&nvt_fb_is_blanked) || (ts && ts->dev_pm_suspend)) {
+		NVT_LOG("Skip touch resume while display is blanked or in pm_suspend\n");
+		return 0;
+	}
 
 	if (bTouchIsAwake) {
 		NVT_LOG("Touch is already resume\n");
@@ -3687,10 +3695,12 @@ static void nvt_ts_resume_work(struct work_struct *work)
 }
 void esd_resume(int flag)
 {
-	if(flag == 1)
-		queue_work(ts->workqueue, &ts->resume_work);
-	else
+	if (flag == 1) {
+		if (!atomic_read(&nvt_fb_is_blanked) && (!ts || !ts->dev_pm_suspend))
+			queue_work(ts->workqueue, &ts->resume_work);
+	} else {
 		nvt_ts_suspend(&ts->client->dev);
+	}
 }
 static int nvt_fb_notifier_callback(struct notifier_block *self, unsigned long event, void *data)
 {
@@ -3702,15 +3712,29 @@ static int nvt_fb_notifier_callback(struct notifier_block *self, unsigned long e
 	if (evdata && evdata->data && event == FB_EARLY_EVENT_BLANK) {
 		blank = evdata->data;
 		if (*blank == FB_BLANK_POWERDOWN) {
+			atomic_set(&nvt_fb_is_blanked, 1);
+			atomic_set(&nvt_early_unblank_seen, 0);
 			NVT_LOG("event=%lu, *blank=%d\n", event, *blank);
 			nvt_ts_suspend(&ts_data->client->dev);
+		} else if (*blank == FB_BLANK_UNBLANK) {
+			atomic_set(&nvt_early_unblank_seen, 1);
 		}
 	} else if (evdata && evdata->data && event == FB_EVENT_BLANK) {
 		blank = evdata->data;
 		if (*blank == FB_BLANK_UNBLANK) {
+			if (!atomic_read(&nvt_early_unblank_seen) || ts_data->dev_pm_suspend) {
+				NVT_LOG("Ignoring spurious FB_EVENT_BLANK UNBLANK during sleep (early=%d, pm_susp=%d)\n",
+					atomic_read(&nvt_early_unblank_seen), ts_data->dev_pm_suspend);
+				return 0;
+			}
+			atomic_set(&nvt_fb_is_blanked, 0);
 			NVT_LOG("event=%lu, *blank=%d\n", event, *blank);
 			nvt_ts_resume(&ts_data->client->dev);
-			//queue_work(ts->workqueue, &ts->resume_work);
+		} else if (*blank == FB_BLANK_POWERDOWN) {
+			atomic_set(&nvt_fb_is_blanked, 1);
+			atomic_set(&nvt_early_unblank_seen, 0);
+			if (bTouchIsAwake)
+				nvt_ts_suspend(&ts_data->client->dev);
 		}
 	}
 
