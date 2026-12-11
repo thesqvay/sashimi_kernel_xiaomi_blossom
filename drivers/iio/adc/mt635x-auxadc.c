@@ -773,16 +773,16 @@ static int mt635x_auxadc_read_raw(struct iio_dev *indio_dev,
 	int ret;
 
 	mutex_lock(&adc_dev->lock);
-	pm_stay_awake(adc_dev->dev);
-
 	auxadc_chan = &auxadc_chans[chan->channel];
 	switch (chan->channel) {
 	case AUXADC_IMP:
+		pm_stay_awake(adc_dev->dev);
 		if (adc_dev->info->imp_conv)
 			ret = adc_dev->info->imp_conv(adc_dev,
 						      &auxadc_out, val2);
 		else
 			ret = -EINVAL;
+		pm_relax(adc_dev->dev);
 		break;
 	case AUXADC_IMIX_R:
 		auxadc_out = adc_dev->imix_r;
@@ -795,10 +795,7 @@ static int mt635x_auxadc_read_raw(struct iio_dev *indio_dev,
 		else
 			ret = -EINVAL;
 		break;
-	}
-
-	pm_relax(adc_dev->dev);
-	mutex_unlock(&adc_dev->lock);
+	}	mutex_unlock(&adc_dev->lock);
 	if (ret != -ETIMEDOUT && ret < 0)
 		goto err;
 
