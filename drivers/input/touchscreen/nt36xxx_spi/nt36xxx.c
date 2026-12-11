@@ -1858,6 +1858,8 @@ static void nvt_esd_check_func(struct work_struct *work)
 #ifndef NORMAL_MODE
 #define NORMAL_MODE 0x00
 #endif
+static atomic_t nvt_fb_is_blanked = ATOMIC_INIT(0);
+static atomic_t nvt_early_unblank_seen = ATOMIC_INIT(1);
 static int32_t nvt_diff_buf[1024];
 static uint8_t diff_recovery_fail_cnt = 0;
 static DECLARE_WAIT_QUEUE_HEAD(nvt_frame_end_wq);
@@ -3614,9 +3616,6 @@ Description:
 return:
 	Executive outcomes. 0---succeed.
 *******************************************************/
-static atomic_t nvt_fb_is_blanked = ATOMIC_INIT(0);
-static atomic_t nvt_early_unblank_seen = ATOMIC_INIT(1);
-
 static int32_t nvt_ts_resume(struct device *dev)
 {
 	int32_t ret = 0;
