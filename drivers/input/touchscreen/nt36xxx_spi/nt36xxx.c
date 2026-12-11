@@ -1744,10 +1744,16 @@ static int nvt_do_fw_recovery(const char *reason, bool verbose)
 	r_did_work = true;
 	nvt_release_all_fingers();
 	r_t_prep = ktime_get();
-	nvt_hw_reset_pulse();
+	if (strcmp(reason, "DIFF") != 0)
+		nvt_hw_reset_pulse();
 	r_t_rst = ktime_get();
 
 	ret = nvt_update_firmware(ts->boot_update_firmware_name);
+	if (ret != 0 && strcmp(reason, "DIFF") == 0) {
+		nvt_hw_reset_pulse();
+		r_t_rst = ktime_get();
+		ret = nvt_update_firmware(ts->boot_update_firmware_name);
+	}
 	r_t_fw = ktime_get();
 	if (ret == 0)
 		ret = nvt_check_fw_reset_state(RESET_STATE_REK);
