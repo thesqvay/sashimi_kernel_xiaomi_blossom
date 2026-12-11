@@ -1860,6 +1860,8 @@ static void nvt_esd_check_func(struct work_struct *work)
 #endif
 static atomic_t nvt_fb_is_blanked = ATOMIC_INIT(0);
 static atomic_t nvt_early_unblank_seen = ATOMIC_INIT(1);
+static atomic_t nvt_diff_after_touch = ATOMIC_INIT(0);
+static u64 nvt_last_touch_frame_ns;
 static int32_t nvt_diff_buf[1024];
 static uint8_t diff_recovery_fail_cnt = 0;
 static DECLARE_WAIT_QUEUE_HEAD(nvt_frame_end_wq);
@@ -1871,7 +1873,7 @@ extern int32_t nvt_read_mdata(uint32_t xdata_addr, uint32_t xdata_btn_addr);
 extern int32_t nvt_get_mdata(int32_t *buf, uint8_t *m_x_num, uint8_t *m_y_num);
 
 /* Returns: 1 = drift detected, 0 = ok, <0 = invalid/error measurement */
-static int nvt_check_diff_drift(s64 lock_wait_us)
+static int nvt_check_diff_drift(s64 align_us, s64 lock_wait_us)
 {
 	int total = ts->x_num * ts->y_num;
 	int i, pos_cnt = 0, neg_cnt = 0, corrupt_cnt = 0, ret = 0;
@@ -2035,14 +2037,14 @@ out_bus:
 		diff_drift_streak++;
 		diff_peak_streak = 0;
 		if (log_sum)
-			NVT_ERR("nvt_drift_monitor: DRIFT DETECTED%s DIFF[avg=%d, min=%d, max=%d, pos=%d/%d, neg=%d/%d] pipe=%u fw=0x%02X pid=%04X streak=%d took=%lldus(lk=%lld,wfrm=%lld,cmd=%lld,adc=%lld,pipe=%lld,rd=%lld,dec=%lld,out=%lld) -> recovering\n",
-				is_peak_drift ? "(PEAK)" : "", avg_val, min_val, max_val, pos_cnt, total, neg_cnt, total, pipe, ts->fw_ver, ts->nvt_pid, diff_drift_streak, elapsed_us + lock_wait_us + wfrm_us, lock_wait_us, wfrm_us, cmd_us, adc_us, pipe_us, spi_rd_us, dec_us, out_us);
+			NVT_ERR("nvt_drift_monitor: DRIFT DETECTED%s DIFF[avg=%d, min=%d, max=%d, pos=%d/%d, neg=%d/%d] pipe=%u fw=0x%02X pid=%04X streak=%d took=%lldus(aln=%lld,lk=%lld,wfrm=%lld,cmd=%lld,adc=%lld,pipe=%lld,rd=%lld,dec=%lld,out=%lld) -> recovering\n",
+				is_peak_drift ? "(PEAK)" : "", avg_val, min_val, max_val, pos_cnt, total, neg_cnt, total, pipe, ts->fw_ver, ts->nvt_pid, diff_drift_streak, elapsed_us + align_us + lock_wait_us + wfrm_us, align_us, lock_wait_us, wfrm_us, cmd_us, adc_us, pipe_us, spi_rd_us, dec_us, out_us);
 		return 1;
 	}
 
 	if (log_sum)
-		NVT_LOG("nvt_drift_monitor: ok DIFF[avg=%d, min=%d, max=%d, pos=%d/%d, neg=%d/%d] pipe=%u took=%lldus(lk=%lld,wfrm=%lld,cmd=%lld,adc=%lld,pipe=%lld,rd=%lld,dec=%lld,out=%lld)\n",
-			avg_val, min_val, max_val, pos_cnt, total, neg_cnt, total, pipe, elapsed_us + lock_wait_us + wfrm_us, lock_wait_us, wfrm_us, cmd_us, adc_us, pipe_us, spi_rd_us, dec_us, out_us);
+		NVT_LOG("nvt_drift_monitor: ok DIFF[avg=%d, min=%d, max=%d, pos=%d/%d, neg=%d/%d] pipe=%u took=%lldus(aln=%lld,lk=%lld,wfrm=%lld,cmd=%lld,adc=%lld,pipe=%lld,rd=%lld,dec=%lld,out=%lld)\n",
+			avg_val, min_val, max_val, pos_cnt, total, neg_cnt, total, pipe, elapsed_us + align_us + lock_wait_us + wfrm_us, align_us, lock_wait_us, wfrm_us, cmd_us, adc_us, pipe_us, spi_rd_us, dec_us, out_us);
 	diff_drift_streak = 0;
 	return 0;
 }
@@ -2062,16 +2064,59 @@ static void nvt_diff_check_func(struct work_struct *work)
 	}
 
 	{
-		ktime_t lk_t0 = ktime_get();
-		s64 lk_us;
+		ktime_t aln_t0 = ktime_get(), lk_t0;
+		s64 aln_us = 0, lk_us;
+
+		if (atomic_xchg(&nvt_diff_after_touch, 0) == 1) {
+			u64 last_ns = READ_ONCE(nvt_last_touch_frame_ns);
+			u64 now_ns = ktime_to_ns(aln_t0);
+			u32 period_us = READ_ONCE(expected_frame_period_us);
+
+			if (period_us < 4000U || period_us > 50000U)
+				period_us = 16667U;
+
+			if (last_ns > 0 && now_ns > last_ns && (now_ns - last_ns) < 2500000000ULL) {
+				u64 dt_us = div_u64(now_ns - last_ns, 1000ULL);
+				u32 rem_us;
+				u32 target_phase = (period_us > 2500U) ? (period_us - 2500U) : 0U;
+				u32 wait_us;
+
+				div_u64_rem(dt_us, period_us, &rem_us);
+				wait_us = (target_phase >= rem_us) ? (target_phase - rem_us)
+								   : (period_us - rem_us + target_phase);
+
+				if (wait_us > 150U && wait_us < period_us) {
+					u64 deadline_ns = now_ns + (u64)wait_us * 1000ULL;
+					if (wait_us > 1200U) {
+						u32 slp = wait_us - 800U;
+						usleep_range(slp, slp + 150U);
+					}
+					while (ktime_get_ns() < deadline_ns) {
+						if (atomic_read(&active_fingers) > 0 || !READ_ONCE(bTouchIsAwake))
+							break;
+						udelay(50);
+					}
+				}
+			}
+			aln_us = ktime_us_delta(ktime_get(), aln_t0);
+		}
+
+		if (atomic_read(&active_fingers) > 0) {
+			atomic_set(&nvt_diff_after_touch, 1);
+			queue_delayed_work(nvt_diff_check_wq, &nvt_diff_check_work, msecs_to_jiffies(200));
+			return;
+		}
+
+		lk_t0 = ktime_get();
 		mutex_lock(&ts->lock);
 		lk_us = ktime_us_delta(ktime_get(), lk_t0);
 		if (bTouchIsAwake && READ_ONCE(drift_monitor_enable) && (atomic_read(&active_fingers) == 0))
-			status = nvt_check_diff_drift(lk_us);
+			status = nvt_check_diff_drift(aln_us, lk_us);
 		mutex_unlock(&ts->lock);
 	}
 
 	if (status == -EINTR || status == -EBUSY) {
+		atomic_set(&nvt_diff_after_touch, 1);
 		if (log_sum)
 			NVT_LOG("nvt_drift_monitor: DIFF read preempted by touch/busy (%d), deferring %ums\n",
 				status, READ_ONCE(delay_after_touch_ms));
@@ -2369,6 +2414,7 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 			} else if (prev_fingers > 0 && finger_cnt == 0 &&
 				   bTouchIsAwake && READ_ONCE(drift_monitor_enable)) {
 				unsigned int rdelay = clamp_t(unsigned int, READ_ONCE(delay_after_touch_ms), 50, 10000);
+				atomic_set(&nvt_diff_after_touch, 1);
 				mod_delayed_work(nvt_diff_check_wq, &nvt_diff_check_work, msecs_to_jiffies(rdelay));
 			}
 		}
@@ -2402,6 +2448,7 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 XFER_ERROR:
 
 	mutex_unlock(&ts->lock);
+	WRITE_ONCE(nvt_last_touch_frame_ns, ktime_get_ns());
 	WRITE_ONCE(nvt_last_frame_irq_jiffies, jiffies);
 	if (atomic_cmpxchg(&nvt_wait_frame_end, 1, 0) == 1)
 		wake_up(&nvt_frame_end_wq);
