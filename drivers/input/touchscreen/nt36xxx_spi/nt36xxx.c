@@ -718,8 +718,6 @@ static int32_t nvt_check_fw_status_common(bool abort_on_touch)
 		ret = nvt_set_page(ts->mmap->EVENT_BUF_ADDR | EVENT_MAP_HANDSHAKING_or_SUB_CMD_BYTE);
 		if (ret < 0)
 			return ret;
-	} else {
-		usleep_range(2000, 2400);
 	}
 
 	for (i = 0; i < retry; i++) {
@@ -1898,10 +1896,14 @@ static int nvt_check_diff_drift(s64 lock_wait_us)
 
 	t_start = ktime_get();
 	{
+		uint8_t clr_buf[2] = { EVENT_MAP_HANDSHAKING_or_SUB_CMD_BYTE, 0x00 };
 		uint8_t cmd_buf[3] = { EVENT_MAP_HOST_CMD, TEST_MODE_2, 0x00 };
 		atomic_set(&nvt_touch_irq_fired, 0);
 		WRITE_ONCE(nvt_diff_preempt_active, true);
 		ret = nvt_set_page(ts->mmap->EVENT_BUF_ADDR | EVENT_MAP_HOST_CMD);
+		if (ret < 0)
+			goto out_bus;
+		ret = CTP_SPI_WRITE(ts->client, clr_buf, 2);
 		if (ret < 0)
 			goto out_bus;
 		ret = CTP_SPI_WRITE(ts->client, cmd_buf, 3);
