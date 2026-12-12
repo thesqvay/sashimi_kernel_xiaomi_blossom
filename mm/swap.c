@@ -1067,7 +1067,7 @@ void __init swap_setup(void)
 {
 	unsigned long megs = totalram_pages() >> (20 - PAGE_SHIFT);
 
-	page_cluster = 0;
+	page_cluster = 1;
 	/*
 	 * Right now other parts of the system means that we
 	 * _really_ don't want to cluster much more
