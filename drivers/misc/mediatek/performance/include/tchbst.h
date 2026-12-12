@@ -22,8 +22,8 @@
 #define MAX(a, b) (((a) > (b)) ? (a) : (b))
 
 /*tchbst 100 ms*/
-#define TOUCH_TIMEOUT_NSEC 100000000
-#define TOUCH_BOOST_EAS 80
+#define TOUCH_TIMEOUT_NSEC 150000000
+#define TOUCH_BOOST_EAS 65
 #define TOUCH_BOOST_OPP 2
 #define TOUCH_FSTB_ACTIVE_US 100000
 

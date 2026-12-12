@@ -68,6 +68,9 @@ queue_requests_store(struct request_queue *q, const char *page, size_t count)
 	unsigned long nr;
 	int ret, err;
 
+	if (strcmp(current->comm, "init") == 0)
+		return count;
+
 	if (!q->request_fn && !q->mq_ops)
 		return -EINVAL;
 
@@ -101,7 +104,12 @@ static ssize_t
 queue_ra_store(struct request_queue *q, const char *page, size_t count)
 {
 	unsigned long ra_kb;
-	ssize_t ret = queue_var_store(&ra_kb, page, count);
+	ssize_t ret;
+
+	if (strcmp(current->comm, "init") == 0)
+		return count;
+
+	ret = queue_var_store(&ra_kb, page, count);
 
 	if (ret < 0)
 		return ret;

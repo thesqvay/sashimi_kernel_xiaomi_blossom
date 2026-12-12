@@ -77,6 +77,8 @@ static unsigned long get_total_mm_pages(struct mm_struct *mm)
 
 static unsigned long find_victims(int *vindex)
 {
+	int cur_pressure = atomic_read(&needs_reclaim);
+	short floor_adj = (cur_pressure >= 99) ? 0 : ((cur_pressure >= 97) ? 200 : 800);
 	short i, min_adj = OOM_SCORE_ADJ_MAX, max_adj = 0;
 	unsigned long pages_found = 0;
 	struct task_struct *tsk;
@@ -96,7 +98,7 @@ static unsigned long find_victims(int *vindex)
 		 */
 		sig = tsk->signal;
 		adj = READ_ONCE(sig->oom_score_adj);
-		if (adj < 0 ||
+		if (adj < floor_adj ||
 		    sig->flags & (SIGNAL_GROUP_EXIT | SIGNAL_GROUP_COREDUMP) ||
 		    (thread_group_empty(tsk) && tsk->flags & PF_EXITING))
 			continue;
@@ -467,14 +469,17 @@ void simple_lmk_mm_freed(struct mm_struct *mm)
 	read_unlock(&mm_free_lock);
 }
 
-static unsigned short slmk_vmpressure __read_mostly = 99;
+static unsigned short slmk_vmpressure __read_mostly = 92;
 module_param(slmk_vmpressure, short, 0644);
 
 static int simple_lmk_vmpressure_cb(struct notifier_block *nb,
 				    unsigned long pressure, void *data)
 {
 	if (pressure >= slmk_vmpressure) {
-		atomic_set(&needs_reclaim, 1);
+		int prev = atomic_read(&needs_reclaim);
+		int cur = (int)min_t(unsigned long, pressure, 100UL);
+		while (cur > prev && atomic_cmpxchg(&needs_reclaim, prev, cur) != prev)
+			prev = atomic_read(&needs_reclaim);
 		smp_mb__after_atomic();
 		if (waitqueue_active(&oom_waitq))
 			wake_up(&oom_waitq);
@@ -516,8 +521,8 @@ static int simple_lmk_init_set(const char *val, const struct kernel_param *kp)
 		slmk_timeout = 150;
 	} else {
 		// 2GB or lower variant
-		slmk_minfree = 80;
-		slmk_timeout = 150;
+		slmk_minfree = 64;
+		slmk_timeout = 130;
 	}
 
 	pr_info_once("Detected %lu megabytes of device RAM, setting minfree to %hu with timeout of %hu\n",
