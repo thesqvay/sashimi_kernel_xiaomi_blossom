@@ -881,30 +881,44 @@ static int32_t nvt_download_firmware(void)
 {
 	uint8_t retry = 0;
 	int32_t ret = 0;
+	u32 orig_speed_hz = ts->client->max_speed_hz;
+	u32 target_x10 = READ_ONCE(spi_flash_speed_x10);
+	u32 target_hz = target_x10 ? clamp_t(u32, target_x10, 10U, 2000U) * 100000U : 0;
+
+	if (target_hz > 0 && target_hz != orig_speed_hz) {
+		ts->client->max_speed_hz = target_hz;
+		spi_setup(ts->client);
+	}
 
 	do_gettimeofday(&start);
 
 	while (1) {
-		/*
-		 * Send eng reset cmd before download FW
-		 * Keep TP_RESX low when send eng reset cmd
-		 */
-#if NVT_TOUCH_SUPPORT_HW_RST
-		gpio_set_value(ts->reset_gpio, 0);
-		mdelay(1);	//wait 1ms
-#endif
-		nvt_eng_reset();
-#if NVT_TOUCH_SUPPORT_HW_RST
-		gpio_set_value(ts->reset_gpio, 1);
-		mdelay(10);	//wait tRT2BRST after TP_RST
-#endif
+		if (retry > 0) {
+			u32 fallback_hz = 20000000U;
+			if (ts->client->max_speed_hz != fallback_hz) {
+				ts->client->max_speed_hz = fallback_hz;
+				spi_setup(ts->client);
+			}
+			if (READ_ONCE(fw_chunk_kb) > 63U)
+				WRITE_ONCE(fw_chunk_kb, 63U);
+			if (++fw_crc_fail_streak >= 2U) {
+				if (READ_ONCE(spi_flash_speed_x10) > 200U)
+					WRITE_ONCE(spi_flash_speed_x10, 200U);
+				fw_crc_fail_streak = 0;
+			}
+		}
+
 		nvt_bootloader_reset();
 
-		/* clear fw reset status */
 		nvt_write_addr(ts->mmap->EVENT_BUF_ADDR | EVENT_MAP_RESET_COMPLETE, 0x00);
 
-		/* Start to write firmware process */
 		ret = nvt_write_firmware(fw_entry->data, fw_entry->size);
+
+		if (ts->client->max_speed_hz != orig_speed_hz) {
+			ts->client->max_speed_hz = orig_speed_hz;
+			spi_setup(ts->client);
+		}
+
 		if (ret) {
 			NVT_ERR("Write_Firmware failed. (%d)\n", ret);
 			goto fail;
@@ -943,7 +957,14 @@ fail:
 		}
 	}
 
+	if (ret == 0)
+		fw_crc_fail_streak = 0;
+
 	do_gettimeofday(&end);
+	if (ts->client->max_speed_hz != orig_speed_hz) {
+		ts->client->max_speed_hz = orig_speed_hz;
+		spi_setup(ts->client);
+	}
 
 	return ret;
 }
@@ -955,25 +976,22 @@ Description:
 return:
 	n.a.
 *******************************************************/
-int32_t nvt_update_firmware(char *firmware_name)
+static int32_t nvt_update_firmware_internal(char *firmware_name, bool read_info)
 {
 	int32_t ret = 0;
 
-	// request bin file in "/vendor/firmware"
 	ret = update_firmware_request(firmware_name);
 	if (ret) {
 		NVT_ERR("update_firmware_request failed. (%d)\n", ret);
 		goto request_firmware_fail;
 	}
 
-	/* initial buffer and variable */
 	ret = nvt_download_init();
 	if (ret) {
 		NVT_ERR("Download Init failed. (%d)\n", ret);
 		goto download_fail;
 	}
 
-	/* download firmware process */
 	if (ts->hw_crc)
 		ret = nvt_download_firmware_hw_crc();
 	else
@@ -986,11 +1004,12 @@ int32_t nvt_update_firmware(char *firmware_name)
 	NVT_LOG("Update firmware success! <%ld us>\n",
 			(end.tv_sec - start.tv_sec)*1000000L + (end.tv_usec - start.tv_usec));
 
-	/* Get FW Info */
-	ret = nvt_get_fw_info();
-	if (ret) {
-		NVT_ERR("nvt_get_fw_info failed. (%d)\n", ret);
-		goto download_fail;
+	if (read_info) {
+		ret = nvt_get_fw_info();
+		if (ret) {
+			NVT_ERR("nvt_get_fw_info failed. (%d)\n", ret);
+			goto download_fail;
+		}
 	}
 
 	return 0;
@@ -1006,6 +1025,16 @@ download_fail:
 request_firmware_fail:
 
 	return ret;
+}
+
+int32_t nvt_update_firmware(char *firmware_name)
+{
+	return nvt_update_firmware_internal(firmware_name, true);
+}
+
+int32_t nvt_update_firmware_fast(char *firmware_name)
+{
+	return nvt_update_firmware_internal(firmware_name, false);
 }
 
 /*******************************************************

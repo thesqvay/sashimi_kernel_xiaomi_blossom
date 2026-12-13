@@ -190,7 +190,7 @@ struct nvt_ts_data {
 	uint8_t carrier_system;
 	uint8_t hw_crc;
 	uint16_t nvt_pid;
-	uint8_t rbuf[1025];
+	uint8_t rbuf[1025] ____cacheline_aligned;
 	uint8_t *xbuf;
 	struct mutex xbuf_lock;
 	bool irq_enabled;
@@ -212,11 +212,6 @@ struct nvt_ts_data {
     struct mtk_chip_config spi_ctrl;
 #endif
 
-/*2019.12.16 longcheer taocheng add (xiaomi game mode) start*/
-	struct mutex reg_lock;
-	struct device *nvt_touch_dev;
-	struct class *nvt_tp_class;
-/*2019.12.16 longcheer taocheng add (xiaomi game mode) end*/
 };
 
 #if NVT_TOUCH_PROC
@@ -255,8 +250,6 @@ typedef enum {
 
 //---extern structures---
 extern struct nvt_ts_data *ts;
-extern bool nvt_touch_irq_asserted(void);
-extern bool nvt_diff_touch_preempted(void);
 
 //---extern functions---
 int32_t CTP_SPI_READ(struct spi_device *client, uint8_t *buf, uint16_t len);
@@ -269,6 +262,7 @@ void nvt_boot_ready(void);
 void nvt_bld_crc_enable(void);
 void nvt_fw_crc_enable(void);
 int32_t nvt_update_firmware(char *firmware_name);
+int32_t nvt_update_firmware_fast(char *firmware_name);
 int32_t nvt_check_fw_reset_state(RST_COMPLETE_STATE check_reset_state);
 int32_t nvt_get_fw_info(void);
 int32_t nvt_clear_fw_status(void);

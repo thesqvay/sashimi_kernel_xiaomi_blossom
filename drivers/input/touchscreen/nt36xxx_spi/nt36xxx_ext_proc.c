@@ -157,8 +157,6 @@ Description:
 return:
 	n.a.
 *******************************************************/
-extern bool nvt_diff_touch_preempted(void);
-
 int32_t nvt_read_mdata(uint32_t xdata_addr, uint32_t xdata_btn_addr)
 {
 	int32_t i = 0, j = 0, ret = 0;
@@ -178,10 +176,6 @@ int32_t nvt_read_mdata(uint32_t xdata_addr, uint32_t xdata_btn_addr)
 		for (i = 0; i < ((dummy_len + data_len) / XDATA_SECTOR_SIZE); i++) {
 			for (j = 0; j < (XDATA_SECTOR_SIZE / SPI_TANSFER_LENGTH); j++) {
 				uint32_t addr = head_addr + (XDATA_SECTOR_SIZE * i) + (SPI_TANSFER_LENGTH * j);
-				if (unlikely(nvt_diff_touch_preempted())) {
-					ret = -EINTR;
-					goto err_out;
-				}
 				if ((addr >> 8) != cur_page) {
 					ret = nvt_set_page(addr);
 					if (ret < 0)
@@ -201,10 +195,6 @@ int32_t nvt_read_mdata(uint32_t xdata_addr, uint32_t xdata_btn_addr)
 			for (j = 0; rem > 0; j++) {
 				uint16_t chunk = (rem > SPI_TANSFER_LENGTH) ? SPI_TANSFER_LENGTH : (uint16_t)rem;
 				uint32_t addr = xdata_addr + data_len - residual_len + (SPI_TANSFER_LENGTH * j);
-				if (unlikely(nvt_diff_touch_preempted())) {
-					ret = -EINTR;
-					goto err_out;
-				}
 				if ((addr >> 8) != cur_page) {
 					ret = nvt_set_page(addr);
 					if (ret < 0)
@@ -1042,7 +1032,7 @@ static ssize_t nvt_pf_switch_proc_write(struct file *filp,const char __user *buf
 
 	/*2019.12.21 longcheer taocheng add for enable pf_proc start*/
 	/*function description*/
-	tmp_buf = kzalloc(count, GFP_KERNEL);
+	tmp_buf = kzalloc(count + 1, GFP_KERNEL);
 	if (!tmp_buf) {
 		NVT_ERR("Allocate tmp_buf fail!\n");
 		ret = -ENOMEM;
@@ -1230,7 +1220,7 @@ static ssize_t nvt_sensitivity_switch_proc_write(struct file *filp,const char __
 	}
 	/*2019.12.21 longcheer taocheng add for enable sensitivity_proc start*/
 	/*function description*/
-	tmp_buf = kzalloc(count, GFP_KERNEL);
+	tmp_buf = kzalloc(count + 1, GFP_KERNEL);
 	if (!tmp_buf) {
 		NVT_ERR("Allocate tmp_buf fail!\n");
 		ret = -ENOMEM;
@@ -1420,7 +1410,7 @@ static ssize_t nvt_er_range_switch_proc_write(struct file *filp,const char __use
 
 	/*2019.12.21 longcheer taocheng add for enable er_range_proc start*/
 	/*function description*/
-	tmp_buf = kzalloc(count, GFP_KERNEL);
+	tmp_buf = kzalloc(count + 1, GFP_KERNEL);
 	if (!tmp_buf) {
 		NVT_ERR("Allocate tmp_buf fail!\n");
 		ret = -ENOMEM;
@@ -1552,26 +1542,17 @@ static ssize_t nvt_max_power_switch_proc_read(struct file *filp, char __user *bu
 {
 	static int finished = 0;
 	int32_t cnt = 0;
-	int32_t len = 0;
 	uint8_t max_power_switch;
+	char tmp_buf[64];
 
-	NVT_LOG("++\n");
-
-	/*
-	* We return 0 to indicate end of file, that we have
-	* no more information. Otherwise, processes will
-	* continue to read from us in an endless loop.
-	*/
 	if (finished) {
-		NVT_LOG("read END\n");
 		finished = 0;
 		return 0;
 	}
 	finished = 1;
 
-	if (mutex_lock_interruptible(&ts->lock)) {
+	if (mutex_lock_interruptible(&ts->lock))
 		return -ERESTARTSYS;
-	}
 
 	if (!bTouchIsAwake) {
 		mutex_unlock(&ts->lock);
@@ -1580,50 +1561,39 @@ static ssize_t nvt_max_power_switch_proc_read(struct file *filp, char __user *bu
 
 #if NVT_TOUCH_ESD_PROTECT
 	nvt_esd_check_enable(false);
-#endif /* #if NVT_TOUCH_ESD_PROTECT */
+#endif
 
 	nvt_get_max_power_switch(&max_power_switch);
 
 	mutex_unlock(&ts->lock);
 
-	cnt = snprintf(buf, PAGE_SIZE - len, "max_power_switch: %d\n", max_power_switch);
-	len += cnt;
+	cnt = snprintf(tmp_buf, sizeof(tmp_buf), "max_power_switch: %d\n", max_power_switch);
+	if (copy_to_user(buf, tmp_buf, min_t(size_t, cnt, count)))
+		return -EFAULT;
 
-	NVT_LOG("--\n");
-	return len;
+	return min_t(size_t, cnt, count);
 }
 
-static ssize_t nvt_max_power_switch_proc_write(struct file *filp,const char __user *buf, size_t count, loff_t *f_pos)
+static ssize_t nvt_max_power_switch_proc_write(struct file *filp, const char __user *buf, size_t count, loff_t *f_pos)
 {
 	int32_t ret;
 	int32_t tmp;
 	uint8_t max_power_switch;
+	char tmp_buf[4] = {0};
 
-	NVT_LOG("++\n");
+	if (count == 0 || count > 2)
+		return -EINVAL;
 
-	if (count == 0 || count > 2) {
-		NVT_ERR("Invalid value! count = %zu\n", count);
-		ret = -EINVAL;
-		goto out;
-	}
+	if (copy_from_user(tmp_buf, buf, count))
+		return -EFAULT;
 
-	ret = sscanf(buf, "%d", &tmp);
-	if (ret != 1) {
-		NVT_ERR("Invalid value! ret = %d\n", ret);
-		ret = -EINVAL;
-		goto out;
-	}
-	if (tmp < 0 || tmp > 1) {
-		NVT_ERR("Invalid value! tmp = %d\n", tmp);
-		ret = -EINVAL;
-		goto out;
-	}
+	if (sscanf(tmp_buf, "%d", &tmp) != 1 || tmp < 0 || tmp > 1)
+		return -EINVAL;
+
 	max_power_switch = (uint8_t)tmp;
-	NVT_LOG("max_power_switch = %d\n", max_power_switch);
 
-	if (mutex_lock_interruptible(&ts->lock)) {
+	if (mutex_lock_interruptible(&ts->lock))
 		return -ERESTARTSYS;
-	}
 
 	if (!bTouchIsAwake) {
 		mutex_unlock(&ts->lock);
@@ -1632,16 +1602,13 @@ static ssize_t nvt_max_power_switch_proc_write(struct file *filp,const char __us
 
 #if NVT_TOUCH_ESD_PROTECT
 	nvt_esd_check_enable(false);
-#endif /* #if NVT_TOUCH_ESD_PROTECT */
+#endif
 
 	nvt_set_max_power_switch(max_power_switch);
 
 	mutex_unlock(&ts->lock);
 
-	ret = count;
-out:
-	NVT_LOG("--\n");
-	return ret;
+	return count;
 }
 
 static const struct file_operations nvt_max_power_switch_fops = {
@@ -1791,7 +1758,7 @@ static ssize_t nvt_edge_reject_switch_proc_write(struct file *filp,const char __
 		goto out;
 	}
 
-	tmp_buf = kzalloc(count, GFP_KERNEL);
+	tmp_buf = kzalloc(count + 1, GFP_KERNEL);
 	if (!tmp_buf) {
 		NVT_ERR("Allocate tmp_buf fail!\n");
 		ret = -ENOMEM;
@@ -1986,7 +1953,7 @@ static ssize_t nvt_pocket_palm_switch_proc_write(struct file *filp,const char __
 	}
 	/*2020.01.02 longcheer taocheng add for enable pocket_palm_proc start*/
 	/*function description*/
-	tmp_buf = kzalloc(count, GFP_KERNEL);
+	tmp_buf = kzalloc(count + 1, GFP_KERNEL);
 	if (!tmp_buf) {
 		NVT_ERR("Allocate tmp_buf fail!\n");
 		ret = -ENOMEM;
@@ -2182,7 +2149,7 @@ static ssize_t nvt_charger_switch_proc_write(struct file *filp,const char __user
 		goto out;
 	}
 
-	tmp_buf = kzalloc(count, GFP_KERNEL);
+	tmp_buf = kzalloc(count + 1, GFP_KERNEL);
 	if (!tmp_buf) {
 		NVT_ERR("Allocate tmp_buf fail!\n");
 		ret = -ENOMEM;

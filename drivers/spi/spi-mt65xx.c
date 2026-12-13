@@ -902,15 +902,6 @@ static int mtk_spi_probe(struct platform_device *pdev)
 		dev_err(&pdev->dev, "failed to register irq (%d)\n", ret);
 		goto err_put_master;
 	}
-	{
-		static cpumask_t fast_mask;
-		cpumask_clear(&fast_mask);
-		cpumask_set_cpu(0, &fast_mask);
-		cpumask_set_cpu(1, &fast_mask);
-		cpumask_set_cpu(2, &fast_mask);
-		cpumask_set_cpu(3, &fast_mask);
-		irq_set_affinity_hint(irq, &fast_mask);
-	}
 
 	mdata->parent_clk = devm_clk_get(&pdev->dev, "parent-clk");
 	if (IS_ERR(mdata->parent_clk)) {
