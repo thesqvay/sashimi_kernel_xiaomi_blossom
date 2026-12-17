@@ -75,10 +75,17 @@ static unsigned long get_total_mm_pages(struct mm_struct *mm)
 	return pages;
 }
 
+static unsigned short slmk_vmpressure_min __read_mostly = 97;
+static unsigned short slmk_vmpressure_mid __read_mostly = 98;
+static unsigned short slmk_vmpressure_max __read_mostly = 99;
+
 static unsigned long find_victims(int *vindex)
 {
 	int cur_pressure = atomic_read(&needs_reclaim);
-	short floor_adj = (cur_pressure >= 99) ? 100 : ((cur_pressure >= 97) ? 300 : 700);
+	unsigned short p_mid = READ_ONCE(slmk_vmpressure_mid);
+	unsigned short p_max = READ_ONCE(slmk_vmpressure_max);
+	short floor_adj = (cur_pressure >= p_max) ? 100 :
+			  ((cur_pressure >= p_mid) ? 300 : 700);
 	short i, min_adj = OOM_SCORE_ADJ_MAX, max_adj = 0;
 	unsigned long pages_found = 0;
 	struct task_struct *tsk;
@@ -469,13 +476,39 @@ void simple_lmk_mm_freed(struct mm_struct *mm)
 	read_unlock(&mm_free_lock);
 }
 
-static unsigned short slmk_vmpressure __read_mostly = 94;
-module_param(slmk_vmpressure, short, 0644);
+static int slmk_vmpressure_get(char *buf, const struct kernel_param *kp)
+{
+	return scnprintf(buf, PAGE_SIZE, "min=%hu middle=%hu max=%hu\n",
+			 READ_ONCE(slmk_vmpressure_min),
+			 READ_ONCE(slmk_vmpressure_mid),
+			 READ_ONCE(slmk_vmpressure_max));
+}
+
+static int slmk_vmpressure_set(const char *val, const struct kernel_param *kp)
+{
+	unsigned short p_min = 0, p_mid = 0, p_max = 0;
+
+	if (sscanf(val, "min=%hu middle=%hu max=%hu", &p_min, &p_mid, &p_max) != 3 &&
+	    sscanf(val, "%hu %hu %hu", &p_min, &p_mid, &p_max) != 3)
+		return -EINVAL;
+	if (p_min < 1 || p_min > p_mid || p_mid > p_max || p_max > 100)
+		return -EINVAL;
+	WRITE_ONCE(slmk_vmpressure_min, p_min);
+	WRITE_ONCE(slmk_vmpressure_mid, p_mid);
+	WRITE_ONCE(slmk_vmpressure_max, p_max);
+	return 0;
+}
+
+static const struct kernel_param_ops slmk_vmpressure_ops = {
+	.set = slmk_vmpressure_set,
+	.get = slmk_vmpressure_get,
+};
+module_param_cb(slmk_vmpressure, &slmk_vmpressure_ops, NULL, 0644);
 
 static int simple_lmk_vmpressure_cb(struct notifier_block *nb,
 				    unsigned long pressure, void *data)
 {
-	if (pressure >= slmk_vmpressure) {
+	if (pressure >= READ_ONCE(slmk_vmpressure_min)) {
 		int prev = atomic_read(&needs_reclaim);
 		int cur = (int)min_t(unsigned long, pressure, 100UL);
 		while (cur > prev && atomic_cmpxchg(&needs_reclaim, prev, cur) != prev)
