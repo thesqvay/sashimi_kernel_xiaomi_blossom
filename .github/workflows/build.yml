@@ -1,6 +1,16 @@
 name: Build Sashimi Kernel Plus
 
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: 'Build profile (all = universal, personal = trimmed for NT36525B)'
+        required: false
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - personal
 
 permissions:
   contents: read
@@ -54,7 +64,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: ccache-${{ runner.os }}-${{ hashFiles('.github/workflows/build.yml', 'arch/arm64/configs/blossom_defconfig', 'Makefile', 'arch/arm64/Makefile') }}
+          key: ccache-${{ runner.os }}-${{ inputs.profile || 'all' }}-${{ hashFiles('.github/workflows/build.yml', 'arch/arm64/configs/blossom_defconfig', 'Makefile', 'arch/arm64/Makefile') }}
 
       - name: Build
         run: |
@@ -78,6 +88,9 @@ jobs:
             CROSS_COMPILE_COMPAT=arm-linux-gnueabi-
           )
 
+          if [ "${{ inputs.profile || 'all' }}" = "personal" ]; then
+            python3 .github/patches/personal_debloat.py
+          fi
           make O=out "${TC[@]}" blossom_defconfig
           make O=out "${TC[@]}" olddefconfig
           make -j"$(nproc)" O=out "${TC[@]}" KCFLAGS="$WARN_FLAGS" Image.gz-dtb dtbs
