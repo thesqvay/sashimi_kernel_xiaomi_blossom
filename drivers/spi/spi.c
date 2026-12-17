@@ -255,6 +255,8 @@ void spi_statistics_add_transfer_stats(struct spi_statistics *stats,
 				       struct spi_controller *ctlr)
 {
 	unsigned long flags;
+
+	return;
 	int l2len = min(fls(xfer->len), SPI_STATISTICS_HISTO_SIZE) - 1;
 
 	if (l2len < 0)
@@ -1066,11 +1068,13 @@ static int spi_transfer_one_message(struct spi_controller *ctlr,
 
 			if (ret > 0) {
 				ret = 0;
-				ms = 8LL * 1000LL * xfer->len;
-				do_div(ms, xfer->speed_hz);
-				/* Increase spi transfer tolerance to 2s */
-				/* To aviod timeout when OS is busy.*/
-				ms += 2000;
+				if (xfer->len <= 32 && xfer->speed_hz >= 1000000U) {
+					ms = 2000;
+				} else {
+					ms = 8LL * 1000LL * xfer->len;
+					do_div(ms, xfer->speed_hz);
+					ms += 2000;
+				}
 
 				if (ms > UINT_MAX)
 					ms = UINT_MAX;
@@ -1257,6 +1261,8 @@ static void __spi_pump_messages(struct spi_controller *ctlr, bool in_kthread)
 			pm_runtime_put_noidle(ctlr->dev.parent);
 			dev_err(&ctlr->dev, "Failed to power device: %d\n",
 				ret);
+			ctlr->cur_msg->status = ret;
+			spi_finalize_current_message(ctlr);
 			mutex_unlock(&ctlr->io_mutex);
 			return;
 		}
@@ -1420,7 +1426,14 @@ void spi_finalize_current_message(struct spi_controller *ctlr)
 	spin_lock_irqsave(&ctlr->queue_lock, flags);
 	ctlr->cur_msg = NULL;
 	ctlr->cur_msg_prepared = false;
-	kthread_queue_work(&ctlr->kworker, &ctlr->pump_messages);
+	if (!list_empty(&ctlr->queue) || ctlr->dummy_rx ||
+	    ctlr->dummy_tx || ctlr->unprepare_transfer_hardware) {
+		kthread_queue_work(&ctlr->kworker, &ctlr->pump_messages);
+	} else if (ctlr->busy) {
+		spi_idle_runtime_pm(ctlr);
+		ctlr->busy = false;
+		trace_spi_controller_idle(ctlr);
+	}
 	spin_unlock_irqrestore(&ctlr->queue_lock, flags);
 
 	trace_spi_message_done(mesg);

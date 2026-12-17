@@ -224,6 +224,8 @@ static ssize_t spi_log_show(struct device *dev, struct device_attribute *attr,
 static ssize_t spi_log_store(struct device *dev, struct device_attribute *attr,
 		const char *buf, size_t count)
 {
+	if (count < 1)
+		return -EINVAL;
 	if (strlen(buf) < 1) {
 		pr_notice("%s() Invalid input!\n", __func__);
 		return -EINVAL;
@@ -413,7 +415,7 @@ static void mtk_spi_prepare_transfer(struct spi_master *master,
 			last_logged_speed = xfer->speed_hz;
 			pr_warn("mtk-spi: SPI clock boost: req=%u Hz, parent_spi_clk=%u Hz, div=%u, actual_sck~=%u Hz\n",
 				 xfer->speed_hz, spi_clk_hz, div,
-				 div ? (spi_clk_hz / div) : spi_clk_hz);
+				 sck_time ? (spi_clk_hz / (2U * sck_time)) : spi_clk_hz);
 		}
 	}
 
@@ -650,9 +652,11 @@ static int mtk_spi_transfer_one(struct spi_master *master,
 	struct mtk_spi *mdata = spi_master_get_devdata(master);
 
 	spi_debug("xfer->len:%d\n", xfer->len);
-	us = xfer->len * 8 * 1000 * 1000 / xfer->speed_hz;
-	us = us + 20*1000;
-	pm_qos_update_request_timeout(&mdata->spi_qos_request, 500, us);
+	if (likely(xfer->speed_hz)) {
+		us = (unsigned long)div_u64((u64)xfer->len * 8ULL * USEC_PER_SEC,
+					    xfer->speed_hz) + 20000UL;
+		pm_qos_update_request_timeout(&mdata->spi_qos_request, 500, us);
+	}
 
 	if (master->can_dma(master, spi, xfer))
 		return mtk_spi_dma_transfer(master, spi, xfer);
@@ -946,6 +950,8 @@ static int mtk_spi_probe(struct platform_device *pdev)
 	ret = clk_set_parent(mdata->sel_clk, mdata->parent_clk);
 	if (ret < 0) {
 		dev_err(&pdev->dev, "failed to clk_set_parent (%d)\n", ret);
+		if (!IS_ERR(mdata->spare_clk))
+			clk_disable_unprepare(mdata->spare_clk);
 		clk_disable_unprepare(mdata->spi_clk);
 		goto err_put_master;
 	}
@@ -1022,6 +1028,7 @@ err_put_master:
 
 static int mtk_spi_remove(struct platform_device *pdev)
 {
+	device_remove_file(&pdev->dev, &dev_attr_spi_log);
 	struct spi_master *master = platform_get_drvdata(pdev);
 	struct mtk_spi *mdata = spi_master_get_devdata(master);
 
@@ -1087,7 +1094,7 @@ static int mtk_spi_resume(struct device *dev)
 	}
 
 	ret = spi_master_resume(master);
-	if (ret < 0) {
+	if (ret < 0 && !pm_runtime_suspended(dev)) {
 		clk_disable_unprepare(mdata->spi_clk);
 		if (!IS_ERR(mdata->spare_clk))
 			clk_disable_unprepare(mdata->spare_clk);
