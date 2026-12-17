@@ -22,6 +22,9 @@
 
 #include "nt36xxx.h"
 
+extern u32 nvt_rst_delay_min_us;
+extern u32 nvt_rst_delay_max_us;
+extern atomic_t nvt_rst_delay_err_cnt;
 #if BOOT_UPDATE_FIRMWARE
 
 #define SIZE_4KB 4096
@@ -98,8 +101,9 @@ static int32_t nvt_download_init(void)
 	//NVT_LOG("NVT_TRANSFER_LEN = 0x%06X\n", NVT_TRANSFER_LEN);
 
 	if (fwbuf == NULL) {
-		fwbuf = (uint8_t *)kzalloc((NVT_TRANSFER_LEN+1), GFP_KERNEL);
-		if(fwbuf == NULL) {
+		size_t fbuf_sz = NVT_DUMP_PARTITION ? (NVT_TRANSFER_LEN + 1) : 1024;
+		fwbuf = kzalloc(fbuf_sz, GFP_KERNEL);
+		if (!fwbuf) {
 			NVT_ERR("kzalloc for fwbuf failed!\n");
 			return -ENOMEM;
 		}
@@ -154,10 +158,14 @@ static int32_t nvt_bin_header_parser(const u8 *fwdata, size_t fwsize)
 	uint8_t ovly_info = 0;
 
 	/* Find the header size */
-	addr_end = fwdata[0] + (fwdata[1] << 8) + (fwdata[2] << 16) + (fwdata[3] << 24);
+	if (fwsize < 0x30)
+		return -EINVAL;
+	addr_end = byte_to_word(&fwdata[0]);
+	if (addr_end > fwsize || addr_end < 0x30)
+		return -EINVAL;
 	pos = 0x30;	// info section start at 0x30 offset
-	while (pos < addr_end) {
-		info_sec_num ++;
+	while (pos + 0x10 <= addr_end) {
+		info_sec_num++;
 		pos += 0x10;	/* each header info is 16 bytes */
 	}
 
@@ -267,7 +275,8 @@ static int32_t nvt_bin_header_parser(const u8 *fwdata, size_t fwsize)
 		}
 
 		/* BIN size error detect */
-		if ((bin_map[list].BIN_addr + bin_map[list].size) > fwsize) {
+		if (bin_map[list].BIN_addr > fwsize ||
+		    bin_map[list].size > fwsize - bin_map[list].BIN_addr) {
 			NVT_ERR("access range (0x%08X to 0x%08X) is larger than bin size!\n",
 					bin_map[list].BIN_addr, bin_map[list].BIN_addr + bin_map[list].size);
 			return -EINVAL;
@@ -317,7 +326,8 @@ static int32_t update_firmware_request(char *filename)
 		return 0;
 
 	while (1) {
-		NVT_LOG("filename is %s\n", filename);
+		if (READ_ONCE(debug_logs))
+			NVT_LOG("filename is %s\n", filename);
 
 		ret = request_firmware(&fw_entry, filename, &ts->client->dev);
 		if (ret) {
@@ -524,51 +534,32 @@ return:
 unsigned int fw_chunk_kb = 128;
 
 static int32_t nvt_write_sram(const u8 *fwdata,
-		uint32_t SRAM_addr, uint32_t size, uint32_t BIN_addr)
+		uint32_t SRAM_addr, uint32_t size, uint32_t BIN_addr, u32 speed_hz)
 {
 	int32_t ret = 0;
-	uint32_t i = 0;
-	uint32_t len = 0;
+	uint32_t i = 0, len = 0;
 	int32_t count = 0;
 	uint32_t chunk_len = clamp_t(uint32_t, READ_ONCE(fw_chunk_kb), 1U, 256U) * 1024U;
-	uint32_t last_page = U32_MAX;
 
 	if (chunk_len > NVT_TRANSFER_LEN)
 		chunk_len = NVT_TRANSFER_LEN;
-
-	if (size % chunk_len)
-		count = (size / chunk_len) + 1;
-	else
-		count = (size / chunk_len);
-
-	for (i = 0 ; i < count ; i++) {
-		uint32_t page = SRAM_addr >> 7;
+	count = (size % chunk_len) ? (size / chunk_len) + 1 : (size / chunk_len);
+	for (i = 0; i < count; i++) {
 		len = (size < chunk_len) ? size : chunk_len;
-
-		//---set xdata index only when page changes---
-		if (page != last_page) {
-			ret = nvt_set_page(SRAM_addr);
-			if (ret) {
-				NVT_ERR("set page failed, ret = %d\n", ret);
-				return ret;
-			}
-			last_page = page;
+		ret = nvt_set_page(SRAM_addr);
+		if (ret) {
+			NVT_ERR("set page failed, ret = %d\n", ret);
+			return ret;
 		}
-
-		//---write data into SRAM---
-		fwbuf[0] = SRAM_addr & 0x7F;	//offset
-		memcpy(fwbuf+1, &fwdata[BIN_addr], len);	//payload
-		ret = CTP_SPI_WRITE(ts->client, fwbuf, len+1);
+		ret = nvt_spi_write_sram((uint8_t)(SRAM_addr & 0x7F), &fwdata[BIN_addr], len, speed_hz);
 		if (ret) {
 			NVT_ERR("write to sram failed, ret = %d\n", ret);
 			return ret;
 		}
-
-		SRAM_addr += chunk_len;
-		BIN_addr += chunk_len;
-		size -= chunk_len;
+		SRAM_addr += len;
+		BIN_addr += len;
+		size -= len;
 	}
-
 	return ret;
 }
 
@@ -580,7 +571,7 @@ firmware into each partition.
 return:
 	n.a.
 *******************************************************/
-static int32_t nvt_write_firmware(const u8 *fwdata, size_t fwsize)
+static int32_t nvt_write_firmware(const u8 *fwdata, size_t fwsize, u32 speed_hz)
 {
 	uint32_t list = 0;
 	const char *name;
@@ -612,7 +603,7 @@ static int32_t nvt_write_firmware(const u8 *fwdata, size_t fwsize)
 			size = size +1;
 
 		/* write data to SRAM */
-		ret = nvt_write_sram(fwdata, SRAM_addr, size, BIN_addr);
+		ret = nvt_write_sram(fwdata, SRAM_addr, size, BIN_addr, speed_hz);
 		if (ret) {
 			NVT_ERR("sram program failed, ret = %d\n", ret);
 			goto out;
@@ -754,20 +745,16 @@ static unsigned int fw_crc_fail_streak;
 static int32_t nvt_download_firmware_hw_crc(void)
 {
 	uint8_t retry = 0;
+	bool log_fw = unlikely(READ_ONCE(debug_logs));
+	ktime_t t0 = log_fw ? ktime_get() : 0;
+	ktime_t ts_step = t0;
+	s64 rst_us = 0, sram_us = 0, crc_us = 0, boot_us = 0, init_us = 0;
 	int32_t ret = 0;
 	u32 orig_speed_hz = ts->client->max_speed_hz;
 	u32 target_x10 = READ_ONCE(spi_flash_speed_x10);
 	u32 target_hz = target_x10 ? clamp_t(u32, target_x10, 10U, 2000U) * 100000U : 0;
 
-	if (target_hz > 0 && target_hz != orig_speed_hz) {
-		int setup_ret;
-		ts->client->max_speed_hz = target_hz;
-		setup_ret = spi_setup(ts->client);
-		NVT_LOG("SPI speed set for fw download: %u.%u MHz -> %u.%u MHz (%u Hz, setup_ret=%d)\n",
-			orig_speed_hz / 1000000U, (orig_speed_hz % 1000000U) / 100000U,
-			ts->client->max_speed_hz / 1000000U, (ts->client->max_speed_hz % 1000000U) / 100000U,
-			ts->client->max_speed_hz, setup_ret);
-	}
+	u32 xfer_speed_hz = target_hz ? target_hz : orig_speed_hz;
 
 	do_gettimeofday(&start);
 
@@ -775,43 +762,39 @@ static int32_t nvt_download_firmware_hw_crc(void)
 		if (retry > 0) {
 			u32 fallback_hz = 20000000U;
 
-			if (ts->client->max_speed_hz != fallback_hz) {
-				NVT_ERR("Retry %u: falling back SPI speed to %u Hz\n",
+			if (xfer_speed_hz > fallback_hz) {
+				if (READ_ONCE(debug_logs))
+					NVT_ERR("Retry %u: falling back SPI speed to %u Hz\n",
 					retry, fallback_hz);
-				ts->client->max_speed_hz = fallback_hz;
-				spi_setup(ts->client);
+				xfer_speed_hz = fallback_hz;
 			}
 			if (READ_ONCE(fw_chunk_kb) > 63U) {
 				WRITE_ONCE(fw_chunk_kb, 63U);
-				NVT_ERR("Retry %u: falling back fw_chunk_kb to stock 63 KB\n", retry);
+				if (READ_ONCE(debug_logs))
+					NVT_ERR("Retry %u: falling back fw_chunk_kb to stock 63 KB\n", retry);
 			}
 			/* Persist fallback to 20.0 MHz (200) after 2 consecutive CRC failures */
 			if (++fw_crc_fail_streak >= 2U) {
 				if (READ_ONCE(spi_flash_speed_x10) > 200U) {
 					WRITE_ONCE(spi_flash_speed_x10, 200U);
-					NVT_ERR("fw download CRC failed 2 times in a row, persisting fallback to 20.0 MHz\n");
+					if (READ_ONCE(debug_logs))
+						NVT_ERR("fw download CRC failed 2 times in a row, persisting fallback to 20.0 MHz\n");
 				}
 				fw_crc_fail_streak = 0;
 			}
 		}
 
 		/* bootloader reset to reset MCU */
+		if (log_fw) ts_step = ktime_get();
 		nvt_bootloader_reset();
 
+		if (log_fw) rst_us = ktime_us_delta(ktime_get(), ts_step);
 		/* Start to write firmware process at boosted SPI clock */
-		ret = nvt_write_firmware(fw_entry->data, fw_entry->size);
+		if (log_fw) ts_step = ktime_get();
+		ret = nvt_write_firmware(fw_entry->data, fw_entry->size, xfer_speed_hz);
 
-		/* Restore normal 10MHz SPI speed before CRC & boot handshake commands */
-		if (ts->client->max_speed_hz != orig_speed_hz) {
-			u32 prev_hz = ts->client->max_speed_hz;
-			ts->client->max_speed_hz = orig_speed_hz;
-			spi_setup(ts->client);
-			NVT_LOG("SPI speed restored after fw write: %u.%u MHz -> %u.%u MHz (%u Hz)\n",
-				prev_hz / 1000000U, (prev_hz % 1000000U) / 100000U,
-				ts->client->max_speed_hz / 1000000U, (ts->client->max_speed_hz % 1000000U) / 100000U,
-				ts->client->max_speed_hz);
-		}
 
+		if (log_fw) sram_us = ktime_us_delta(ktime_get(), ts_step);
 		if (ret) {
 			NVT_ERR("Write_Firmware failed. (%d)\n", ret);
 			goto fail;
@@ -825,7 +808,8 @@ static int32_t nvt_download_firmware_hw_crc(void)
 #endif
 
 		/* set ilm & dlm reg bank */
-		nvt_set_bld_hw_crc();
+		if (log_fw) ts_step = ktime_get();
+nvt_set_bld_hw_crc();
 
 		/* enable hw bld crc function */
 		nvt_bld_crc_enable();
@@ -833,10 +817,23 @@ static int32_t nvt_download_firmware_hw_crc(void)
 		/* clear fw reset status & enable fw crc check */
 		nvt_fw_crc_enable();
 
+		if (log_fw) crc_us = ktime_us_delta(ktime_get(), ts_step);
 		/* Set Boot Ready Bit */
+		if (log_fw) ts_step = ktime_get();
 		nvt_boot_ready();
 
+		if (log_fw) boot_us = ktime_us_delta(ktime_get(), ts_step);
+		if (log_fw) ts_step = ktime_get();
 		ret = nvt_check_fw_reset_state(RESET_STATE_INIT);
+		if (log_fw) {
+			ktime_t t_end = ktime_get();
+			init_us = ktime_us_delta(t_end, ts_step);
+			NVT_LOG("fw_dl(us): tot=%lld rst=%lld sram=%lld crc=%lld boot=%lld init=%lld ret=%d retry=%u\n",
+				(long long)ktime_us_delta(t_end, t0),
+				(long long)rst_us, (long long)sram_us,
+				(long long)crc_us, (long long)boot_us,
+				(long long)init_us, ret, retry);
+		}
 		if (ret) {
 			NVT_ERR("nvt_check_fw_reset_state failed. (%d)\n", ret);
 			goto fail;
@@ -846,6 +843,15 @@ static int32_t nvt_download_firmware_hw_crc(void)
 
 fail:
 		retry++;
+		if (READ_ONCE(nvt_rst_delay_min_us) != 5000U ||
+		    READ_ONCE(nvt_rst_delay_max_us) != 5200U) {
+			if (atomic_inc_return(&nvt_rst_delay_err_cnt) >= 5) {
+				WRITE_ONCE(nvt_rst_delay_min_us, 5000U);
+				WRITE_ONCE(nvt_rst_delay_max_us, 5200U);
+				atomic_set(&nvt_rst_delay_err_cnt, 0);
+				NVT_ERR("rst_delay_us reset to default 5000 5200 after 5 errors\n");
+			}
+		}
 		if(unlikely(retry > 2)) {
 			NVT_ERR("error, retry=%d\n", retry);
 			break;
@@ -855,16 +861,9 @@ fail:
 	if (ret == 0)
 		fw_crc_fail_streak = 0;
 
+	if (ret == 0)
+		atomic_set(&nvt_rst_delay_err_cnt, 0);
 	do_gettimeofday(&end);
-	if (ts->client->max_speed_hz != orig_speed_hz) {
-		u32 prev_hz = ts->client->max_speed_hz;
-		ts->client->max_speed_hz = orig_speed_hz;
-		spi_setup(ts->client);
-		NVT_LOG("SPI speed restored after fw download: %u.%u MHz -> %u.%u MHz (%u Hz)\n",
-			prev_hz / 1000000U, (prev_hz % 1000000U) / 100000U,
-			ts->client->max_speed_hz / 1000000U, (ts->client->max_speed_hz % 1000000U) / 100000U,
-			ts->client->max_speed_hz);
-	}
 
 	return ret;
 }
@@ -885,19 +884,15 @@ static int32_t nvt_download_firmware(void)
 	u32 target_x10 = READ_ONCE(spi_flash_speed_x10);
 	u32 target_hz = target_x10 ? clamp_t(u32, target_x10, 10U, 2000U) * 100000U : 0;
 
-	if (target_hz > 0 && target_hz != orig_speed_hz) {
-		ts->client->max_speed_hz = target_hz;
-		spi_setup(ts->client);
-	}
+	u32 xfer_speed_hz = target_hz ? target_hz : orig_speed_hz;
 
 	do_gettimeofday(&start);
 
 	while (1) {
 		if (retry > 0) {
 			u32 fallback_hz = 20000000U;
-			if (ts->client->max_speed_hz != fallback_hz) {
-				ts->client->max_speed_hz = fallback_hz;
-				spi_setup(ts->client);
+			if (xfer_speed_hz > fallback_hz) {
+				xfer_speed_hz = fallback_hz;
 			}
 			if (READ_ONCE(fw_chunk_kb) > 63U)
 				WRITE_ONCE(fw_chunk_kb, 63U);
@@ -912,12 +907,8 @@ static int32_t nvt_download_firmware(void)
 
 		nvt_write_addr(ts->mmap->EVENT_BUF_ADDR | EVENT_MAP_RESET_COMPLETE, 0x00);
 
-		ret = nvt_write_firmware(fw_entry->data, fw_entry->size);
+		ret = nvt_write_firmware(fw_entry->data, fw_entry->size, xfer_speed_hz);
 
-		if (ts->client->max_speed_hz != orig_speed_hz) {
-			ts->client->max_speed_hz = orig_speed_hz;
-			spi_setup(ts->client);
-		}
 
 		if (ret) {
 			NVT_ERR("Write_Firmware failed. (%d)\n", ret);
@@ -961,10 +952,6 @@ fail:
 		fw_crc_fail_streak = 0;
 
 	do_gettimeofday(&end);
-	if (ts->client->max_speed_hz != orig_speed_hz) {
-		ts->client->max_speed_hz = orig_speed_hz;
-		spi_setup(ts->client);
-	}
 
 	return ret;
 }
@@ -1001,7 +988,8 @@ static int32_t nvt_update_firmware_internal(char *firmware_name, bool read_info)
 		goto download_fail;
 	}
 
-	NVT_LOG("Update firmware success! <%ld us>\n",
+	if (READ_ONCE(debug_logs))
+		NVT_LOG("Update firmware success! <%ld us>\n",
 			(end.tv_sec - start.tv_sec)*1000000L + (end.tv_usec - start.tv_usec));
 
 	if (read_info) {

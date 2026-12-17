@@ -274,5 +274,10 @@ extern void nvt_esd_check_enable(uint8_t enable);
 #endif /* #if NVT_TOUCH_ESD_PROTECT */
 
 extern uint8_t bTouchIsAwake;
+extern bool debug_logs;
 extern unsigned int spi_flash_speed_x10;
+int32_t nvt_check_fw_status_nopage(void);
+int32_t nvt_get_fw_pipe_nopage(void);
+int32_t nvt_spi_read_xdata(uint8_t offset, uint8_t *dst, uint16_t payload_len);
+int32_t nvt_spi_write_sram(uint8_t offset, const uint8_t *data, uint32_t len, u32 speed_hz);
 #endif /* _LINUX_NVT_TOUCH_H */
