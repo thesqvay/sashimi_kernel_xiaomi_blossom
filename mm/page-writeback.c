@@ -557,12 +557,12 @@ int dirty_ratio_handler(struct ctl_table *table, int write, void *buffer,
 		size_t *lenp, loff_t *ppos)
 {
 	int old_ratio;
+	int ret;
 
 	if (write && strcmp(current->comm, "init") == 0)
 		return 0;
 
 	old_ratio = vm_dirty_ratio;
-	int ret;
 
 	ret = proc_dointvec_minmax(table, write, buffer, lenp, ppos);
 	if (ret == 0 && write && vm_dirty_ratio != old_ratio) {
