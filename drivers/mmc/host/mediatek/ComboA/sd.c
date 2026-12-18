@@ -1960,6 +1960,7 @@ cmdq_resp_intr:
 			break;
 		}
 
+		cpu_relax();
 		now = sched_clock();
 		if (now - rsp_time > RESP_TO_INTR_TMO_NS) {
 			spin_lock(&host->lock);

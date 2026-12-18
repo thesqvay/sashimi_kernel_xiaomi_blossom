@@ -759,6 +759,8 @@ static void OpenTrimBufferHardware(bool enable, bool buffer_on)
 			Ana_Set_Reg(AUDDEC_ANA_CON1, 0x00cf, 0x00ff);
 			Ana_Set_Reg(AUDDEC_ANA_CON1, 0x00c3, 0x00ff);
 			Ana_Set_Reg(AUDDEC_ANA_CON1, 0x0003, 0x00ff);
+			/* Re-enable hardware Zero-Crossing Detection after initial ramp */
+			Hp_Zcd_Enable(true);
 			/* Disable HP aux output stage */
 			Ana_Set_Reg(AUDDEC_ANA_CON1, 0x77c3, 0xffff);
 			/* Unshort HP main output to HP aux output stage */
@@ -3835,6 +3837,8 @@ static void Headset_Speaker_Amp_Change(bool enable)
 		headset_volume_ramp(DL_GAIN_N_40DB,
 				    mCodec_data->mAudio_Ana_Volume
 					[AUDIO_ANALOG_VOLUME_HPOUTL]);
+		/* Re-enable hardware ZCD after initial volume ramp */
+		Hp_Zcd_Enable(true);
 		Ana_Set_Reg(AUDDEC_ANA_CON1, 0x77c3, 0x00ff);
 		Ana_Set_Reg(AUDDEC_ANA_CON1, 0x7703, 0x00ff);
 		udelay(100);
