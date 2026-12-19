@@ -843,13 +843,13 @@ nvt_set_bld_hw_crc();
 
 fail:
 		retry++;
-		if (READ_ONCE(nvt_rst_delay_min_us) != 5000U ||
-		    READ_ONCE(nvt_rst_delay_max_us) != 5200U) {
+		if (READ_ONCE(nvt_rst_delay_min_us) != 150U ||
+		    READ_ONCE(nvt_rst_delay_max_us) != 250U) {
 			if (atomic_inc_return(&nvt_rst_delay_err_cnt) >= 5) {
-				WRITE_ONCE(nvt_rst_delay_min_us, 5000U);
-				WRITE_ONCE(nvt_rst_delay_max_us, 5200U);
+				WRITE_ONCE(nvt_rst_delay_min_us, 150U);
+				WRITE_ONCE(nvt_rst_delay_max_us, 250U);
 				atomic_set(&nvt_rst_delay_err_cnt, 0);
-				NVT_ERR("rst_delay_us reset to default 5000 5200 after 5 errors\n");
+				NVT_ERR("rst_delay_us reset to default 150 250 after 5 errors\n");
 			}
 		}
 		if(unlikely(retry > 2)) {

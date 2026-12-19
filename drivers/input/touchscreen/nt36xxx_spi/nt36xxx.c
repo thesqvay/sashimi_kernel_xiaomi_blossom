@@ -722,8 +722,8 @@ Description:
 return:
 	n.a.
 *******************************************************/
-u32 nvt_rst_delay_min_us = 5000;
-u32 nvt_rst_delay_max_us = 5200;
+u32 nvt_rst_delay_min_us = 150;
+u32 nvt_rst_delay_max_us = 250;
 atomic_t nvt_rst_delay_err_cnt = ATOMIC_INIT(0);
 
 void nvt_bootloader_reset(void)
