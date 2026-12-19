@@ -1797,41 +1797,44 @@ static int nvt_do_fw_recovery(const char *reason, bool verbose)
 	bool was_irq_enabled = false;
 	int32_t ret = 0;
 	bool is_diff = (strcmp(reason, "DIFF") == 0);
-	ktime_t r_t0, r_t_prep, r_t_rst, r_t_fw, r_t_end;
-	s64 r_prep_us = 0, r_rst_us = 0, r_fw_us = 0, r_irq_us = 0, r_tot_us = 0;
+	ktime_t r_t0, r_t_irq_off, r_t_lk, r_t_rel, r_t_rst, r_t_fw, r_t_end, det_ts;
+	s64 r_irq_off_us = 0, r_lk_us = 0, r_rel_us = 0, r_rst_us = 0, r_fw_us = 0;
+	s64 r_irq_on_us = 0, r_tot_us = 0, react_us = 0;
 	bool r_did_work = false;
 
 	if (!bTouchIsAwake)
 		return -EAGAIN;
 	if (time_before(jiffies, READ_ONCE(last_fw_recovery_jiffies) +
-			msecs_to_jiffies(READ_ONCE(recovery_backoff_ms)))) {
-		if (verbose)
-			NVT_LOG("nvt: %s recovery rate-limited (%ums backoff)\n",
-				reason, READ_ONCE(recovery_backoff_ms));
+			msecs_to_jiffies(READ_ONCE(recovery_backoff_ms))))
 		return -EAGAIN;
-	}
 	if (atomic_xchg(&recovery_in_progress, 1))
 		return -EBUSY;
 	r_t0 = ktime_get();
+	det_ts = READ_ONCE(nvt_drift_detect_ts);
+	if (det_ts > 0) {
+		WRITE_ONCE(nvt_drift_detect_ts, 0);
+		react_us = ktime_us_delta(r_t0, det_ts);
+		if (react_us < 0)
+			react_us = 0;
+	}
 	was_irq_enabled = READ_ONCE(ts->irq_enabled);
 	if (was_irq_enabled)
 		nvt_irq_enable(false);
+	r_t_irq_off = ktime_get();
 	mutex_lock(&ts->lock);
+	r_t_lk = ktime_get();
 	if (!bTouchIsAwake) {
 		ret = -EAGAIN;
 		goto out_unlock;
 	}
 	if (time_before(jiffies, last_fw_recovery_jiffies +
 			msecs_to_jiffies(READ_ONCE(recovery_backoff_ms)))) {
-		if (verbose)
-			NVT_LOG("nvt: %s recovery rate-limited (%ums backoff)\n",
-				reason, READ_ONCE(recovery_backoff_ms));
 		ret = -EAGAIN;
 		goto out_unlock;
 	}
 	r_did_work = true;
 	nvt_release_all_fingers();
-	r_t_prep = ktime_get();
+	r_t_rel = ktime_get();
 	if (!is_diff)
 		nvt_hw_reset_pulse();
 	r_t_rst = ktime_get();
@@ -1842,8 +1845,10 @@ static int nvt_do_fw_recovery(const char *reason, bool verbose)
 		ret = nvt_update_firmware_fast(ts->boot_update_firmware_name);
 	}
 	r_t_fw = ktime_get();
-	r_prep_us = ktime_us_delta(r_t_prep, r_t0);
-	r_rst_us = ktime_us_delta(r_t_rst, r_t_prep);
+	r_irq_off_us = ktime_us_delta(r_t_irq_off, r_t0);
+	r_lk_us = ktime_us_delta(r_t_lk, r_t_irq_off);
+	r_rel_us = ktime_us_delta(r_t_rel, r_t_lk);
+	r_rst_us = ktime_us_delta(r_t_rst, r_t_rel);
 	r_fw_us = ktime_us_delta(r_t_fw, r_t_rst);
 	WRITE_ONCE(last_fw_recovery_jiffies, jiffies);
 	WRITE_ONCE(recovery_backoff_ms, ret ? min(recovery_backoff_ms * 2U, 2000U) : 100U);
@@ -1854,21 +1859,35 @@ out_unlock:
 		if (was_irq_enabled && bTouchIsAwake)
 			nvt_irq_enable(true);
 		r_t_end = ktime_get();
-		r_irq_us = ktime_us_delta(r_t_end, r_t_irq0);
+		r_irq_on_us = ktime_us_delta(r_t_end, r_t_irq0);
 		r_tot_us = ktime_us_delta(r_t_end, r_t0);
 	}
 	atomic_set(&recovery_in_progress, 0);
 	if (r_did_work) {
-		if (ret && verbose)
-			NVT_ERR("nvt: %s recovery fail (%d, %lldus: prep=%lld,rst=%lld,fw=%lld,irq_on=%lld,next=%ums)\n",
-				reason, ret, r_tot_us, r_prep_us, r_rst_us, r_fw_us, r_irq_us, recovery_backoff_ms);
-		else if (ret)
-			NVT_ERR("nvt: %s recovery fail (%d, %lldus)\n", reason, ret, r_tot_us);
-		else if (verbose)
-			NVT_LOG("nvt: %s recovery ok (%lldus: prep=%lld,rst=%lld,fw=%lld,irq_on=%lld)\n",
-				reason, r_tot_us, r_prep_us, r_rst_us, r_fw_us, r_irq_us);
+		s64 fw_rst = READ_ONCE(nvt_last_fw_rst_us);
+		s64 fw_sram = READ_ONCE(nvt_last_fw_sram_us);
+		s64 fw_crc = READ_ONCE(nvt_last_fw_crc_us);
+		s64 fw_boot = READ_ONCE(nvt_last_fw_boot_us);
+		s64 fw_init = READ_ONCE(nvt_last_fw_init_us);
+
+		if (ret)
+			NVT_ERR("touch_recovery [FAIL]\n"
+				"  reaction_time=%lldus\n"
+				"  took=%lldus | irq_off=%lld lk=%lld rel=%lld rst=%lld fw=%lld(rst=%lld,sram=%lld,crc=%lld,boot=%lld,init=%lld) irq_on=%lld\n",
+				(long long)react_us, (long long)r_tot_us,
+				(long long)r_irq_off_us, (long long)r_lk_us,
+				(long long)r_rel_us, (long long)r_rst_us, (long long)r_fw_us,
+				(long long)fw_rst, (long long)fw_sram, (long long)fw_crc,
+				(long long)fw_boot, (long long)fw_init, (long long)r_irq_on_us);
 		else
-			NVT_LOG("nvt: %s recovery ok (%lldus)\n", reason, r_tot_us);
+			NVT_LOG("touch_recovery [SUCCEED]\n"
+				"  reaction_time=%lldus\n"
+				"  took=%lldus | irq_off=%lld lk=%lld rel=%lld rst=%lld fw=%lld(rst=%lld,sram=%lld,crc=%lld,boot=%lld,init=%lld) irq_on=%lld\n",
+				(long long)react_us, (long long)r_tot_us,
+				(long long)r_irq_off_us, (long long)r_lk_us,
+				(long long)r_rel_us, (long long)r_rst_us, (long long)r_fw_us,
+				(long long)fw_rst, (long long)fw_sram, (long long)fw_crc,
+				(long long)fw_boot, (long long)fw_init, (long long)r_irq_on_us);
 	}
 	return ret;
 }
