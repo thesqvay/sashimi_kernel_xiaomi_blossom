@@ -136,7 +136,8 @@ static uint32_t CheckSum(const u8 *data, size_t len)
 
 static uint32_t byte_to_word(const uint8_t *data)
 {
-	return data[0] + (data[1] << 8) + (data[2] << 16) + (data[3] << 24);
+	return (uint32_t)data[0] | ((uint32_t)data[1] << 8) |
+	       ((uint32_t)data[2] << 16) | ((uint32_t)data[3] << 24);
 }
 
 /*******************************************************

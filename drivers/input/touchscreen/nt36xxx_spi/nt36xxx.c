@@ -935,7 +935,6 @@ int32_t nvt_read_pid(void)
 	ts->nvt_pid = (buf[2] << 8) + buf[1];
 
 	//---set xdata index to EVENT BUF ADDR---
-	ret = nvt_set_page(ts->mmap->EVENT_BUF_ADDR);
 	if (ret < 0) {
 		NVT_ERR("restore event-buffer page failed, ret=%d\n", ret);
 		return ret;
