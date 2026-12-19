@@ -743,6 +743,7 @@ return:
 unsigned int spi_flash_speed_x10 = 1000;
 static unsigned int fw_crc_fail_streak;
 
+extern atomic_t recovery_in_progress;
 s64 nvt_last_fw_rst_us;
 s64 nvt_last_fw_sram_us;
 s64 nvt_last_fw_crc_us;

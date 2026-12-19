@@ -1766,7 +1766,7 @@ static void nvt_release_all_fingers(void);
 
 static unsigned int recovery_backoff_ms = 100;
 static unsigned long last_fw_recovery_jiffies;
-static atomic_t recovery_in_progress = ATOMIC_INIT(0);
+atomic_t recovery_in_progress = ATOMIC_INIT(0);
 
 static void nvt_hw_reset_pulse(void)
 {
