@@ -1785,6 +1785,13 @@ static void nvt_hw_reset_pulse(void)
 
 static irqreturn_t nvt_ts_work_func(int irq, void *dev_id);
 
+extern s64 nvt_last_fw_rst_us;
+extern s64 nvt_last_fw_sram_us;
+extern s64 nvt_last_fw_crc_us;
+extern s64 nvt_last_fw_boot_us;
+extern s64 nvt_last_fw_init_us;
+static ktime_t nvt_drift_detect_ts;
+
 static int nvt_do_fw_recovery(const char *reason, bool verbose)
 {
 	bool was_irq_enabled = false;
@@ -2083,6 +2090,7 @@ static int nvt_analyze_diff_frame(const struct nvt_diff_timing *tm, bool log_sum
 	if ((pos_cnt * 100 >= total * p_pct) || (avg_val >= p_avg) ||
 	    (neg_cnt * 100 >= total * n_pct) || (avg_val <= n_avg)) {
 		diff_peak_streak = 0;
+		WRITE_ONCE(nvt_drift_detect_ts, ktime_get());
 		if (log_sum)
 			NVT_ERR("diff_check [DRIFT]\n"
 				"  stats | avg=%d min=%d max=%d high=%d/%d low=%d/%d pk=%d pipe=%u\n"
@@ -2097,6 +2105,7 @@ static int nvt_analyze_diff_frame(const struct nvt_diff_timing *tm, bool log_sum
 	if (pk_hi > 0 && peak_cnt >= (int)pk_cells) {
 		if (++diff_peak_streak >= pk_need) {
 			diff_peak_streak = 0;
+			WRITE_ONCE(nvt_drift_detect_ts, ktime_get());
 			if (log_sum)
 				NVT_ERR("diff_check [PEAK]\n"
 					"  stats | avg=%d min=%d max=%d high=%d/%d low=%d/%d pk=%d/%u pipe=%u\n"

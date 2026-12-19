@@ -742,6 +742,12 @@ return:
 unsigned int spi_flash_speed_x10 = 1000;
 static unsigned int fw_crc_fail_streak;
 
+s64 nvt_last_fw_rst_us;
+s64 nvt_last_fw_sram_us;
+s64 nvt_last_fw_crc_us;
+s64 nvt_last_fw_boot_us;
+s64 nvt_last_fw_init_us;
+
 static int32_t nvt_download_firmware_hw_crc(void)
 {
 	uint8_t retry = 0;
@@ -828,11 +834,17 @@ nvt_set_bld_hw_crc();
 		if (log_fw) {
 			ktime_t t_end = ktime_get();
 			init_us = ktime_us_delta(t_end, ts_step);
-			NVT_LOG("fw_dl(us): tot=%lld rst=%lld sram=%lld crc=%lld boot=%lld init=%lld ret=%d retry=%u\n",
-				(long long)ktime_us_delta(t_end, t0),
-				(long long)rst_us, (long long)sram_us,
-				(long long)crc_us, (long long)boot_us,
-				(long long)init_us, ret, retry);
+			WRITE_ONCE(nvt_last_fw_rst_us, rst_us);
+			WRITE_ONCE(nvt_last_fw_sram_us, sram_us);
+			WRITE_ONCE(nvt_last_fw_crc_us, crc_us);
+			WRITE_ONCE(nvt_last_fw_boot_us, boot_us);
+			WRITE_ONCE(nvt_last_fw_init_us, init_us);
+			if (!atomic_read(&recovery_in_progress))
+				NVT_LOG("fw_dl(us): tot=%lld rst=%lld sram=%lld crc=%lld boot=%lld init=%lld ret=%d retry=%u\n",
+					(long long)ktime_us_delta(t_end, t0),
+					(long long)rst_us, (long long)sram_us,
+					(long long)crc_us, (long long)boot_us,
+					(long long)init_us, ret, retry);
 		}
 		if (ret) {
 			NVT_ERR("nvt_check_fw_reset_state failed. (%d)\n", ret);
@@ -989,7 +1001,8 @@ static int32_t nvt_update_firmware_internal(char *firmware_name, bool read_info)
 	}
 
 	if (READ_ONCE(debug_logs))
-		NVT_LOG("Update firmware success! <%ld us>\n",
+		if (!atomic_read(&recovery_in_progress))
+			NVT_LOG("Update firmware success! <%ld us>\n",
 			(end.tv_sec - start.tv_sec)*1000000L + (end.tv_usec - start.tv_usec));
 
 	if (read_info) {
