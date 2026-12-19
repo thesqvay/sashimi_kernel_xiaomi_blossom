@@ -2042,6 +2042,12 @@ static int nvt_analyze_diff_frame(const struct nvt_diff_timing *tm, bool log_sum
 	unsigned int pk_cells = clamp_t(unsigned int, READ_ONCE(peak_min_cells), 1U, 576U);
 	unsigned int pk_need = clamp_t(unsigned int, READ_ONCE(peak_confirm_count), 1U, 20U);
 
+	ktime_t t_dec0 = log_sum ? ktime_get() : 0;
+	s64 dec_real_us;
+	s64 irq_off_us = READ_ONCE(nvt_last_irq_off_us);
+	s64 irq_on_us = READ_ONCE(nvt_last_irq_on_us);
+	s64 took_us;
+
 	for (i = 0; i < total; i++) {
 		int32_t v = nvt_diff_buf[i];
 		if (v < -4096 || v > 4096)
@@ -2059,37 +2065,61 @@ static int nvt_analyze_diff_frame(const struct nvt_diff_timing *tm, bool log_sum
 			peak_cnt++;
 	}
 	avg_val = (int32_t)div_s64(sum, total);
+	dec_real_us = log_sum ? ktime_us_delta(ktime_get(), t_dec0) : 0;
+	took_us = tm->total_us + tm->lock_wait_us + dec_real_us;
 	if (corrupt_cnt > 0 || (min_val == max_val && min_val != 0)) {
 		diff_peak_streak = 0;
 		if (log_sum)
-			NVT_ERR("nvt_drift_monitor: CORRUPT DIFF ignored [corrupt=%d/%d, avg=%d, min=%d, max=%d] took=%lldus\n",
-				corrupt_cnt, total, avg_val, min_val, max_val, tm->total_us);
+			NVT_ERR("diff_check [CORRUPT]\n"
+				"  stats | corrupt=%d/%d avg=%d min=%d max=%d pipe=%u\n"
+				"  took=%lldus | irq_off=%lld lk=%lld page=%lld cmd=%lld adc=%lld(n=%d,spi=%lld,wait=%lld) rd=%lld out=%lld dec=%lld irq_on=%lld\n",
+				corrupt_cnt, total, avg_val, min_val, max_val, tm->pipe,
+				(long long)took_us, (long long)irq_off_us, (long long)tm->lock_wait_us,
+			(long long)tm->page_us, (long long)tm->cmd_us, (long long)tm->adc_us,
+			tm->adc_n, (long long)tm->adc_spi_us, (long long)tm->adc_wait_us,
+			(long long)tm->spi_rd_us, (long long)tm->out_us, (long long)dec_real_us, (long long)irq_on_us);
 		return -EIO;
 	}
 	if ((pos_cnt * 100 >= total * p_pct) || (avg_val >= p_avg) ||
 	    (neg_cnt * 100 >= total * n_pct) || (avg_val <= n_avg)) {
 		diff_peak_streak = 0;
 		if (log_sum)
-			NVT_ERR("nvt_drift_monitor: DRIFT DETECTED DIFF[avg=%d, min=%d, max=%d, pos=%d/%d, neg=%d/%d, pk=%d] pipe=%u took=%lldus(lk=%lld,cmd=%lld,adc=%lld,pipe=%lld,rd=%lld,dec=%lld,out=%lld)\n",
+			NVT_ERR("diff_check [DRIFT]\n"
+				"  stats | avg=%d min=%d max=%d high=%d/%d low=%d/%d pk=%d pipe=%u\n"
+				"  took=%lldus | irq_off=%lld lk=%lld page=%lld cmd=%lld adc=%lld(n=%d,spi=%lld,wait=%lld) rd=%lld out=%lld dec=%lld irq_on=%lld\n",
 				avg_val, min_val, max_val, pos_cnt, total, neg_cnt, total, peak_cnt, tm->pipe,
-				tm->total_us + tm->lock_wait_us, tm->lock_wait_us, tm->cmd_us, tm->adc_us, tm->pipe_us, tm->spi_rd_us, tm->dec_us, tm->out_us);
+				(long long)took_us, (long long)irq_off_us, (long long)tm->lock_wait_us,
+			(long long)tm->page_us, (long long)tm->cmd_us, (long long)tm->adc_us,
+			tm->adc_n, (long long)tm->adc_spi_us, (long long)tm->adc_wait_us,
+			(long long)tm->spi_rd_us, (long long)tm->out_us, (long long)dec_real_us, (long long)irq_on_us);
 		return 1;
 	}
 	if (pk_hi > 0 && peak_cnt >= (int)pk_cells) {
 		if (++diff_peak_streak >= pk_need) {
 			diff_peak_streak = 0;
 			if (log_sum)
-				NVT_ERR("nvt_drift_monitor: DRIFT DETECTED(PEAK) DIFF[avg=%d, min=%d, max=%d, pk=%d/%u] pipe=%u took=%lldus\n",
-					avg_val, min_val, max_val, peak_cnt, pk_cells, tm->pipe, tm->total_us + tm->lock_wait_us);
+				NVT_ERR("diff_check [PEAK]\n"
+					"  stats | avg=%d min=%d max=%d high=%d/%d low=%d/%d pk=%d/%u pipe=%u\n"
+					"  took=%lldus | irq_off=%lld lk=%lld page=%lld cmd=%lld adc=%lld(n=%d,spi=%lld,wait=%lld) rd=%lld out=%lld dec=%lld irq_on=%lld\n",
+					avg_val, min_val, max_val, pos_cnt, total, neg_cnt, total, peak_cnt, pk_cells, tm->pipe,
+						(long long)took_us, (long long)irq_off_us, (long long)tm->lock_wait_us,
+			(long long)tm->page_us, (long long)tm->cmd_us, (long long)tm->adc_us,
+			tm->adc_n, (long long)tm->adc_spi_us, (long long)tm->adc_wait_us,
+			(long long)tm->spi_rd_us, (long long)tm->out_us, (long long)dec_real_us, (long long)irq_on_us);
 			return 1;
 		}
 	} else {
 		diff_peak_streak = 0;
 	}
 	if (log_sum)
-		NVT_LOG("nvt_drift_monitor: ok DIFF[avg=%d, min=%d, max=%d, pos=%d/%d, neg=%d/%d, pk=%d] pipe=%u took=%lldus(lk=%lld,cmd=%lld,adc=%lld,pipe=%lld,rd=%lld,dec=%lld,out=%lld)\n",
+		NVT_LOG("diff_check [OK]\n"
+			"  stats | avg=%d min=%d max=%d high=%d/%d low=%d/%d pk=%d pipe=%u\n"
+			"  took=%lldus | irq_off=%lld lk=%lld page=%lld cmd=%lld adc=%lld(n=%d,spi=%lld,wait=%lld) rd=%lld out=%lld dec=%lld irq_on=%lld\n",
 			avg_val, min_val, max_val, pos_cnt, total, neg_cnt, total, peak_cnt, tm->pipe,
-			tm->total_us + tm->lock_wait_us, tm->lock_wait_us, tm->cmd_us, tm->adc_us, tm->pipe_us, tm->spi_rd_us, tm->dec_us, tm->out_us);
+			(long long)took_us, (long long)irq_off_us, (long long)tm->lock_wait_us,
+			(long long)tm->page_us, (long long)tm->cmd_us, (long long)tm->adc_us,
+			tm->adc_n, (long long)tm->adc_spi_us, (long long)tm->adc_wait_us,
+			(long long)tm->spi_rd_us, (long long)tm->out_us, (long long)dec_real_us, (long long)irq_on_us);
 	return 0;
 }
 
