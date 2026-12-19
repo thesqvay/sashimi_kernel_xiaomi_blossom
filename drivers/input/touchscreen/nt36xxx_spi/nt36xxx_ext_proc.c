@@ -104,18 +104,18 @@ int32_t nvt_change_mode(uint8_t mode)
 
 		for (retry = 0; retry < 40; retry++) {
 			int32_t r;
-			udelay(80);
+			if (retry < 2)
+				udelay(80);
+			else
+				usleep_range(150, 250);
 			buf[0] = EVENT_MAP_HOST_CMD;
 			buf[1] = 0xFF;
 			r = CTP_SPI_READ(ts->client, buf, 2);
 			if (r < 0)
 				return r;
-			if (buf[1] == 0x00) {
-				nvt_set_page(ts->mmap->EVENT_BUF_ADDR);
+			if (buf[1] == 0x00)
 				return 0;
-			}
 		}
-		nvt_set_page(ts->mmap->EVENT_BUF_ADDR);
 		return -ETIMEDOUT;
 	}
 	return 0;
@@ -128,26 +128,24 @@ Description:
 return:
 	Executive outcomes. 0---pipe 0. 1---pipe 1.
 *******************************************************/
-int32_t nvt_get_fw_pipe(void)
+int32_t nvt_get_fw_pipe_nopage(void)
 {
 	uint8_t buf[8] = {0};
 	int32_t ret = 0;
-
-	//---set xdata index to EVENT BUF ADDR---
-	ret = nvt_set_page(ts->mmap->EVENT_BUF_ADDR | EVENT_MAP_HANDSHAKING_or_SUB_CMD_BYTE);
-	if (ret < 0)
-		return ret;
-
-	//---read fw status---
 	buf[0] = EVENT_MAP_HANDSHAKING_or_SUB_CMD_BYTE;
 	buf[1] = 0x00;
 	ret = CTP_SPI_READ(ts->client, buf, 2);
 	if (ret < 0)
 		return ret;
-
-	//NVT_LOG("FW pipe=%d, buf[1]=0x%02X\n", (buf[1]&0x01), buf[1]);
-
 	return (buf[1] & 0x01);
+}
+
+int32_t nvt_get_fw_pipe(void)
+{
+	int32_t ret = nvt_set_page(ts->mmap->EVENT_BUF_ADDR | EVENT_MAP_HANDSHAKING_or_SUB_CMD_BYTE);
+	if (ret < 0)
+		return ret;
+	return nvt_get_fw_pipe_nopage();
 }
 
 /*******************************************************
@@ -157,83 +155,59 @@ Description:
 return:
 	n.a.
 *******************************************************/
-int32_t nvt_read_mdata(uint32_t xdata_addr, uint32_t xdata_btn_addr)
+int32_t nvt_read_mdata_buf(uint32_t xdata_addr, uint32_t xdata_btn_addr, int32_t *out_buf)
 {
-	int32_t i = 0, j = 0, ret = 0;
-	uint8_t buf[SPI_TANSFER_LENGTH + 1] = {0};
-	uint32_t head_addr = xdata_addr - (xdata_addr % XDATA_SECTOR_SIZE);
-	int32_t dummy_len = xdata_addr - head_addr;
-	int32_t data_len = ts->x_num * ts->y_num * 2;
-	int32_t residual_len = (head_addr + dummy_len + data_len) % XDATA_SECTOR_SIZE;
-
-	if (dummy_len < 0 || data_len <= 0 || (size_t)(dummy_len + data_len) > sizeof(xdata_tmp))
+	uint8_t raw[SPI_TANSFER_LENGTH];
+	int32_t i = 0, ret = 0, data_len = ts->x_num * ts->y_num * 2;
+	int32_t rem = data_len, out_idx = 0;
+	uint32_t addr = xdata_addr, cur_page = ~0U;
+	if (!out_buf || data_len <= 0 || (size_t)(data_len / 2 + TOUCH_KEY_NUM) > 1024)
 		return -EINVAL;
-
-	{
-		uint32_t cur_page = ~0U;
-		const uint8_t *src;
-
-		for (i = 0; i < ((dummy_len + data_len) / XDATA_SECTOR_SIZE); i++) {
-			for (j = 0; j < (XDATA_SECTOR_SIZE / SPI_TANSFER_LENGTH); j++) {
-				uint32_t addr = head_addr + (XDATA_SECTOR_SIZE * i) + (SPI_TANSFER_LENGTH * j);
-				if ((addr >> 8) != cur_page) {
-					ret = nvt_set_page(addr);
-					if (ret < 0)
-						goto err_out;
-					cur_page = addr >> 8;
-				}
-				buf[0] = addr & 0xFF;
-				ret = CTP_SPI_READ(ts->client, buf, SPI_TANSFER_LENGTH + 1);
-				if (ret < 0)
-					goto err_out;
-				memcpy(&xdata_tmp[XDATA_SECTOR_SIZE * i + SPI_TANSFER_LENGTH * j], buf + 1, SPI_TANSFER_LENGTH);
-			}
+	while (rem > 0) {
+		uint32_t srem = XDATA_SECTOR_SIZE - (addr % XDATA_SECTOR_SIZE);
+		uint16_t chunk = (uint16_t)min_t(int32_t, rem, min_t(uint32_t, srem, SPI_TANSFER_LENGTH));
+		uint32_t page = addr >> 7;
+		if (page != cur_page) {
+			ret = nvt_set_page(addr);
+			if (ret < 0)
+				goto err_out;
+			cur_page = page;
 		}
-
-		if (residual_len != 0) {
-			int rem = residual_len;
-			for (j = 0; rem > 0; j++) {
-				uint16_t chunk = (rem > SPI_TANSFER_LENGTH) ? SPI_TANSFER_LENGTH : (uint16_t)rem;
-				uint32_t addr = xdata_addr + data_len - residual_len + (SPI_TANSFER_LENGTH * j);
-				if ((addr >> 8) != cur_page) {
-					ret = nvt_set_page(addr);
-					if (ret < 0)
-						goto err_out;
-					cur_page = addr >> 8;
-				}
-				buf[0] = addr & 0xFF;
-				ret = CTP_SPI_READ(ts->client, buf, chunk + 1);
-				if (ret < 0)
-					goto err_out;
-				memcpy(&xdata_tmp[(dummy_len + data_len - residual_len) + SPI_TANSFER_LENGTH * j], buf + 1, chunk);
-				rem -= chunk;
-			}
+		if (unlikely(chunk & 1U)) {
+			ret = -EINVAL;
+			goto err_out;
 		}
-
-		src = &xdata_tmp[dummy_len];
-		for (i = 0; i < (data_len / 2); i++, src += 2)
-			xdata[i] = (int16_t)(src[0] | (src[1] << 8));
+		ret = nvt_spi_read_xdata((uint8_t)(addr & 0x7F), raw, chunk);
+		if (ret < 0)
+			goto err_out;
+		for (i = 0; i < chunk; i += 2)
+			out_buf[out_idx++] = (int16_t)(raw[i] | (raw[i + 1] << 8));
+		addr += chunk;
+		rem -= chunk;
 	}
-
 #if TOUCH_KEY_NUM > 0
-	ret = nvt_set_page(xdata_btn_addr);
-	if (ret < 0)
-		goto err_out;
-	buf[0] = (xdata_btn_addr & 0xFF);
-	ret = CTP_SPI_READ(ts->client, buf, (TOUCH_KEY_NUM * 2 + 1));
+	if ((xdata_btn_addr >> 7) != cur_page) {
+		ret = nvt_set_page(xdata_btn_addr);
+		if (ret < 0)
+			goto err_out;
+	}
+	ret = nvt_spi_read_xdata((uint8_t)(xdata_btn_addr & 0x7F), raw, TOUCH_KEY_NUM * 2);
 	if (ret < 0)
 		goto err_out;
 	for (i = 0; i < TOUCH_KEY_NUM; i++)
-		xdata[ts->x_num * ts->y_num + i] = (int16_t)(buf[1 + i * 2] + 256 * buf[1 + i * 2 + 1]);
+		out_buf[out_idx++] = (int16_t)(raw[i * 2] | (raw[i * 2 + 1] << 8));
 #endif
-
 	return 0;
-
 err_out:
-	if (printk_ratelimit())
+	if (READ_ONCE(debug_logs) && printk_ratelimit())
 		NVT_ERR("nvt_read_mdata failed (%d)\n", ret);
 	nvt_set_page(ts->mmap->EVENT_BUF_ADDR);
 	return ret;
+}
+
+int32_t nvt_read_mdata(uint32_t xdata_addr, uint32_t xdata_btn_addr)
+{
+	return nvt_read_mdata_buf(xdata_addr, xdata_btn_addr, xdata);
 }
 
 int32_t nvt_get_mdata(int32_t *buf, uint8_t *m_x_num, uint8_t *m_y_num)
@@ -684,23 +658,12 @@ void nvt_read_diff_mdata(uint32_t xdata_addr, uint32_t xdata_btn_addr)
 	}
 
 	//read diff_data : step2
-	if (residual_len != 0) {
-		//---read diff_data by SPI_TANSFER_LENGTH
-		for (j = 0; j < (residual_len / SPI_TANSFER_LENGTH + 1); j++) {
-			//---change diff_data index---
-			nvt_set_page(xdata_addr + data_len - residual_len + (SPI_TANSFER_LENGTH * j));
-
-			//---read data---
-			buf[0] = SPI_TANSFER_LENGTH * j;
-			CTP_SPI_READ(ts->client, buf, SPI_TANSFER_LENGTH + 1);
-
-			//---copy buf to xdata_tmp---
-			for (k = 0; k < SPI_TANSFER_LENGTH; k++) {
-				xdata_tmp[(dummy_len + data_len - residual_len) + SPI_TANSFER_LENGTH * j + k] = buf[k + 1];
-				//printk("0x%02X, 0x%04x\n", buf[k+1], ((dummy_len+data_len-residual_len) + SPI_TANSFER_LENGTH*j + k));
-			}
-		}
-		//printk("addr=0x%05X\n", (xdata_addr+data_len-residual_len));
+	if (residual_len != 0 && (size_t)(dummy_len + data_len) <= sizeof(xdata_tmp)) {
+		uint32_t res_addr = xdata_addr + data_len - residual_len;
+		nvt_set_page(res_addr);
+		buf[0] = (uint8_t)(res_addr & 0x7F);
+		if (!CTP_SPI_READ(ts->client, buf, residual_len + 1))
+			memcpy(&xdata_tmp[dummy_len + data_len - residual_len], buf + 1, residual_len);
 	}
 
 	//---remove dummy data and 2bytes-to-1data---
@@ -875,15 +838,13 @@ static int32_t lct_tp_data_dump_open(struct inode *inode, struct file *file)
 		return -EAGAIN;
 	}
 
-	if (nvt_get_fw_pipe() == 0)
+	if (nvt_get_fw_pipe() == 0) {
 		nvt_read_mdata(ts->mmap->RAW_PIPE0_ADDR, ts->mmap->RAW_BTN_PIPE0_ADDR);
-	else
-		nvt_read_mdata(ts->mmap->RAW_PIPE1_ADDR, ts->mmap->RAW_BTN_PIPE1_ADDR);
-
-	if (nvt_get_fw_pipe() == 0)
 		nvt_read_diff_mdata(ts->mmap->DIFF_PIPE0_ADDR, ts->mmap->DIFF_BTN_PIPE0_ADDR);
-	else
+	} else {
+		nvt_read_mdata(ts->mmap->RAW_PIPE1_ADDR, ts->mmap->RAW_BTN_PIPE1_ADDR);
 		nvt_read_diff_mdata(ts->mmap->DIFF_PIPE1_ADDR, ts->mmap->DIFF_BTN_PIPE1_ADDR);
+	}
 
 	nvt_change_mode(NORMAL_MODE);
 
@@ -968,10 +929,10 @@ nvt_get_pf_switch_out:
 
 static ssize_t nvt_pf_switch_proc_read(struct file *filp, char __user *buf, size_t count, loff_t *f_pos)
 {
-	static int finished = 0;
-	int32_t cnt = 0;
+		int32_t cnt = 0;
 	int32_t len = 0;
-	uint8_t pf_switch;
+	uint8_t pf_switch = 0;
+	int32_t sw_ret;
 	char tmp_buf[64];
 
 	NVT_LOG("++\n");
@@ -980,12 +941,8 @@ static ssize_t nvt_pf_switch_proc_read(struct file *filp, char __user *buf, size
 	* no more information. Otherwise, processes will
 	* continue to read from us in an endless loop.
 	*/
-	if (finished) {
-		NVT_LOG("read END\n");
-		finished = 0;
+	if (*f_pos > 0)
 		return 0;
-	}
-	finished = 1;
 
 	if (mutex_lock_interruptible(&ts->lock)) {
 		return -ERESTARTSYS;
@@ -1000,9 +957,11 @@ static ssize_t nvt_pf_switch_proc_read(struct file *filp, char __user *buf, size
 	nvt_esd_check_enable(false);
 #endif /* #if NVT_TOUCH_ESD_PROTECT */
 
-	nvt_get_pf_switch(&pf_switch);
+	sw_ret = nvt_get_pf_switch(&pf_switch);
 
 	mutex_unlock(&ts->lock);
+	if (sw_ret < 0)
+		return sw_ret;
 //2019.12.21 longcheer taocheng edit for enable pf_proc
 	cnt = snprintf(tmp_buf, sizeof(tmp_buf), "pf_switch: %d\n", pf_switch);
 	if (copy_to_user(buf, tmp_buf, min_t(size_t, cnt, count))) {
@@ -1156,10 +1115,10 @@ nvt_get_sensitivity_switch_out:
 
 static ssize_t nvt_sensitivity_switch_proc_read(struct file *filp, char __user *buf, size_t count, loff_t *f_pos)
 {
-	static int finished = 0;
-	int32_t cnt = 0;
+		int32_t cnt = 0;
 	int32_t len = 0;
-	uint8_t sensitivity_switch;
+	uint8_t sensitivity_switch = 0;
+	int32_t sw_ret;
 	char tmp_buf[64];
 
 	NVT_LOG("++\n");
@@ -1169,12 +1128,8 @@ static ssize_t nvt_sensitivity_switch_proc_read(struct file *filp, char __user *
 	* no more information. Otherwise, processes will
 	* continue to read from us in an endless loop.
 	*/
-	if (finished) {
-		NVT_LOG("read END\n");
-		finished = 0;
+	if (*f_pos > 0)
 		return 0;
-	}
-	finished = 1;
 
 	if (mutex_lock_interruptible(&ts->lock)) {
 		return -ERESTARTSYS;
@@ -1189,10 +1144,12 @@ static ssize_t nvt_sensitivity_switch_proc_read(struct file *filp, char __user *
 	nvt_esd_check_enable(false);
 #endif /* #if NVT_TOUCH_ESD_PROTECT */
 
-	nvt_get_sensitivity_switch(&sensitivity_switch);
+	sw_ret = nvt_get_sensitivity_switch(&sensitivity_switch);
 
 	mutex_unlock(&ts->lock);
 
+	if (sw_ret < 0)
+		return sw_ret;
 	cnt = snprintf(tmp_buf, sizeof(tmp_buf), "sensitivity_switch: %d\n", sensitivity_switch);
 	if (copy_to_user(buf, tmp_buf, min_t(size_t, cnt, count))) {
 		NVT_ERR("copy_to_user() error!\n");
@@ -1345,10 +1302,10 @@ nvt_get_er_range_switch_out:
 
 static ssize_t nvt_er_range_switch_proc_read(struct file *filp, char __user *buf, size_t count, loff_t *f_pos)
 {
-	static int finished = 0;
-	int32_t cnt = 0;
+		int32_t cnt = 0;
 	int32_t len = 0;
-	uint8_t er_range_switch;
+	uint8_t er_range_switch = 0;
+	int32_t sw_ret;
 	char tmp_buf[64];
 
 	NVT_LOG("++\n");
@@ -1358,12 +1315,8 @@ static ssize_t nvt_er_range_switch_proc_read(struct file *filp, char __user *buf
 	* no more information. Otherwise, processes will
 	* continue to read from us in an endless loop.
 	*/
-	if (finished) {
-		NVT_LOG("read END\n");
-		finished = 0;
+	if (*f_pos > 0)
 		return 0;
-	}
-	finished = 1;
 
 	if (mutex_lock_interruptible(&ts->lock)) {
 		return -ERESTARTSYS;
@@ -1378,10 +1331,12 @@ static ssize_t nvt_er_range_switch_proc_read(struct file *filp, char __user *buf
 	nvt_esd_check_enable(false);
 #endif /* #if NVT_TOUCH_ESD_PROTECT */
 
-	nvt_get_er_range_switch(&er_range_switch);
+	sw_ret = nvt_get_er_range_switch(&er_range_switch);
 
 	mutex_unlock(&ts->lock);
 
+	if (sw_ret < 0)
+		return sw_ret;
 	cnt = snprintf(tmp_buf, sizeof(tmp_buf), "er_range_switch: %d\n", er_range_switch);
 	if (copy_to_user(buf, tmp_buf, min_t(size_t, cnt, count))) {
 		NVT_ERR("copy_to_user() error!\n");
@@ -1540,16 +1495,13 @@ nvt_get_max_power_switch_out:
 
 static ssize_t nvt_max_power_switch_proc_read(struct file *filp, char __user *buf, size_t count, loff_t *f_pos)
 {
-	static int finished = 0;
-	int32_t cnt = 0;
-	uint8_t max_power_switch;
+		int32_t cnt = 0;
+	uint8_t max_power_switch = 0;
+	int32_t sw_ret;
 	char tmp_buf[64];
 
-	if (finished) {
-		finished = 0;
+	if (*f_pos > 0)
 		return 0;
-	}
-	finished = 1;
 
 	if (mutex_lock_interruptible(&ts->lock))
 		return -ERESTARTSYS;
@@ -1563,10 +1515,12 @@ static ssize_t nvt_max_power_switch_proc_read(struct file *filp, char __user *bu
 	nvt_esd_check_enable(false);
 #endif
 
-	nvt_get_max_power_switch(&max_power_switch);
+	sw_ret = nvt_get_max_power_switch(&max_power_switch);
 
 	mutex_unlock(&ts->lock);
 
+	if (sw_ret < 0)
+		return sw_ret;
 	cnt = snprintf(tmp_buf, sizeof(tmp_buf), "max_power_switch: %d\n", max_power_switch);
 	if (copy_to_user(buf, tmp_buf, min_t(size_t, cnt, count)))
 		return -EFAULT;
@@ -1694,10 +1648,10 @@ nvt_get_edge_reject_switch_out:
 
 static ssize_t nvt_edge_reject_switch_proc_read(struct file *filp, char __user *buf, size_t count, loff_t *f_pos)
 {
-	static int finished = 0;
-	int32_t cnt = 0;
+		int32_t cnt = 0;
 	int32_t len = 0;
-	uint8_t edge_reject_switch;
+	uint8_t edge_reject_switch = 0;
+	int32_t sw_ret;
 	char tmp_buf[64];
 
 	NVT_LOG("++\n");
@@ -1707,12 +1661,8 @@ static ssize_t nvt_edge_reject_switch_proc_read(struct file *filp, char __user *
 	* no more information. Otherwise, processes will
 	* continue to read from us in an endless loop.
 	*/
-	if (finished) {
-		NVT_LOG("read END\n");
-		finished = 0;
+	if (*f_pos > 0)
 		return 0;
-	}
-	finished = 1;
 
 	if (mutex_lock_interruptible(&ts->lock)) {
 		return -ERESTARTSYS;
@@ -1727,10 +1677,12 @@ static ssize_t nvt_edge_reject_switch_proc_read(struct file *filp, char __user *
 	nvt_esd_check_enable(false);
 #endif /* #if NVT_TOUCH_ESD_PROTECT */
 
-	nvt_get_edge_reject_switch(&edge_reject_switch);
+	sw_ret = nvt_get_edge_reject_switch(&edge_reject_switch);
 
 	mutex_unlock(&ts->lock);
 
+	if (sw_ret < 0)
+		return sw_ret;
 	cnt = snprintf(tmp_buf, sizeof(tmp_buf), "edge_reject_switch: %d\n",edge_reject_switch);
 	if (copy_to_user(buf, tmp_buf, min_t(size_t, cnt, count))) {
 		NVT_LOG("copy_to_user() error!\n");
@@ -1889,10 +1841,10 @@ nvt_get_pocket_palm_switch_out:
 
 static ssize_t nvt_pocket_palm_switch_proc_read(struct file *filp, char __user *buf, size_t count, loff_t *f_pos)
 {
-	static int finished = 0;
-	int32_t cnt = 0;
+		int32_t cnt = 0;
 	int32_t len = 0;
-	uint8_t pocket_palm_switch;
+	uint8_t pocket_palm_switch = 0;
+	int32_t sw_ret;
 	char tmp_buf[64];
 
 	NVT_LOG("++\n");
@@ -1902,12 +1854,8 @@ static ssize_t nvt_pocket_palm_switch_proc_read(struct file *filp, char __user *
 	* no more information. Otherwise, processes will
 	* continue to read from us in an endless loop.
 	*/
-	if (finished) {
-		NVT_LOG("read END\n");
-		finished = 0;
+	if (*f_pos > 0)
 		return 0;
-	}
-	finished = 1;
 
 	if (mutex_lock_interruptible(&ts->lock)) {
 		return -ERESTARTSYS;
@@ -1922,9 +1870,11 @@ static ssize_t nvt_pocket_palm_switch_proc_read(struct file *filp, char __user *
 	nvt_esd_check_enable(false);
 #endif /* #if NVT_TOUCH_ESD_PROTECT */
 
-	nvt_get_pocket_palm_switch(&pocket_palm_switch);
+	sw_ret = nvt_get_pocket_palm_switch(&pocket_palm_switch);
 
 	mutex_unlock(&ts->lock);
+	if (sw_ret < 0)
+		return sw_ret;
 //2020.01.02 longcheer taocheng edit for enable pocket_proc
 	cnt = snprintf(tmp_buf, sizeof(tmp_buf), "pocket_palm_switch: %d\n", pocket_palm_switch);
 	if (copy_to_user(buf, tmp_buf, min_t(size_t, cnt, count))) {
@@ -2086,10 +2036,10 @@ nvt_get_charger_switch_out:
 
 static ssize_t nvt_charger_switch_proc_read(struct file *filp, char __user *buf, size_t count, loff_t *f_pos)
 {
-	static int finished = 0;
-	int32_t cnt = 0;
+		int32_t cnt = 0;
 	int32_t len = 0;
-	uint8_t charger_switch;
+	uint8_t charger_switch = 0;
+	int32_t sw_ret;
 	char tmp_buf[64];
 
 	NVT_LOG("++\n");
@@ -2099,12 +2049,8 @@ static ssize_t nvt_charger_switch_proc_read(struct file *filp, char __user *buf,
 	* no more information. Otherwise, processes will
 	* continue to read from us in an endless loop.
 	*/
-	if (finished) {
-		NVT_LOG("read END\n");
-		finished = 0;
+	if (*f_pos > 0)
 		return 0;
-	}
-	finished = 1;
 
 	if (mutex_lock_interruptible(&ts->lock)) {
 		return -ERESTARTSYS;
@@ -2119,10 +2065,12 @@ static ssize_t nvt_charger_switch_proc_read(struct file *filp, char __user *buf,
 	nvt_esd_check_enable(false);
 #endif /* #if NVT_TOUCH_ESD_PROTECT */
 
-	nvt_get_charger_switch(&charger_switch);
+	sw_ret = nvt_get_charger_switch(&charger_switch);
 
 	mutex_unlock(&ts->lock);
 
+	if (sw_ret < 0)
+		return sw_ret;
 	cnt = snprintf(tmp_buf, sizeof(tmp_buf), "charger_switch: %d\n", charger_switch);
 	if (copy_to_user(buf, tmp_buf, min_t(size_t, cnt, count))) {
 		NVT_ERR("copy_to_user() error!\n");
