@@ -28,8 +28,8 @@
  */
 static const int read_expire = (HZ * 60) / 1000;   /* max time before a read is submitted. */
 static const int write_expire = (HZ * 1500) / 1000;/* ditto for writes, these limits are SOFT! */
-static const int writes_starved = 6;    /* max times reads can starve a write */
-static const int fifo_batch = 8;        /* # of sequential requests treated as one
+static const int writes_starved = 4;    /* max times reads can starve a write */
+static const int fifo_batch = 4;        /* # of sequential requests treated as one
 				     by the above parameters. For throughput. */
 
 struct deadline_data {

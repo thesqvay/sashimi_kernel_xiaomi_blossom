@@ -1224,12 +1224,6 @@ static int _primary_path_idlemgr_monitor_thread(void *data)
 
 void kick_logger_dump(char *string)
 {
-	if (kick_buf_length + strlen(string) >= kick_dump_max_length)
-		kick_logger_dump_reset();
-
-	kick_buf_length +=
-		scnprintf(kick_string_buffer_analysize + kick_buf_length,
-			kick_dump_max_length - kick_buf_length, string);
 }
 
 void kick_logger_dump_reset(void)
@@ -1459,28 +1453,20 @@ int primary_display_is_idle(void)
 
 void primary_display_idlemgr_kick(const char *source, int need_lock)
 {
-#ifndef CONFIG_MTK_DISPLAY_LOW_MEMORY_DEBUG_SUPPORT
-	char log[128] = "";
-#endif
 	unsigned long long now = local_clock();
 
 	mmprofile_log_ex(ddp_mmp_get_events()->idlemgr, MMPROFILE_FLAG_PULSE,
 		1, 0);
 
-#ifndef CONFIG_MTK_DISPLAY_LOW_MEMORY_DEBUG_SUPPORT
-	snprintf(log, sizeof(log), "[kick]%s kick at %lld\n",
-		source, now);
-	kick_logger_dump(log);
-#endif
+	if (need_lock && !primary_display_is_idle()) {
+		WRITE_ONCE(idlemgr_pgc->idlemgr_last_kick_time, now);
+		return;
+	}
 
-	/* get primary lock to protect idlemgr_last_kick_time and
-	 * primary_display_is_idle()
-	 */
 	if (need_lock)
 		primary_display_manual_lock();
 
-	/* update kick timestamp */
-	idlemgr_pgc->idlemgr_last_kick_time = now;
+	WRITE_ONCE(idlemgr_pgc->idlemgr_last_kick_time, now);
 
 	if (primary_display_is_idle()) {
 		primary_display_idlemgr_leave_idle_nolock();

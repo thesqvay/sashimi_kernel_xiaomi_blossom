@@ -38,12 +38,12 @@
 #define SEG3_GPU_DVFS_FREQ2			(550000)	/* KHz */
 
 #define SEG3_GPU_DVFS_VOLT0			(80000)		/* mV x 100 */
-#define SEG3_GPU_DVFS_VOLT1			(57000)		/* mV x 100 */
-#define SEG3_GPU_DVFS_VOLT2			(50200)		/* mV x 100 */
+#define SEG3_GPU_DVFS_VOLT1			(70000)		/* mV x 100 */
+#define SEG3_GPU_DVFS_VOLT2			(65000)		/* mV x 100 */
 
-#define SEG3_GPU_DVFS_VSRAM0			(67500)		/* mV x 100 */
-#define SEG3_GPU_DVFS_VSRAM1			(67500)		/* mV x 100 */
-#define SEG3_GPU_DVFS_VSRAM2			(67500)		/* mV x 100 */
+#define SEG3_GPU_DVFS_VSRAM0			(87500)		/* mV x 100 */
+#define SEG3_GPU_DVFS_VSRAM1			(87500)		/* mV x 100 */
+#define SEG3_GPU_DVFS_VSRAM2			(87500)		/* mV x 100 */
 
 /**************************************************
  * MT6765T segment_4 : GPU DVFS OPP table Setting

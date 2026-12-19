@@ -324,7 +324,7 @@ compound_page_dtor * const compound_page_dtors[] = {
  */
 int min_free_kbytes = 1024;
 int user_min_free_kbytes = -1;
-int watermark_scale_factor = 60;
+int watermark_scale_factor = 150;
 
 /*
  * Extra memory for the system to try freeing. Used to temporarily
@@ -5881,7 +5881,7 @@ static int zone_batchsize(struct zone *zone)
 	/* But no more than a meg. */
 	if (batch * PAGE_SIZE > 1024 * 1024)
 		batch = (1024 * 1024) / PAGE_SIZE;
-	batch /= 4;		/* We effectively *= 4 below */
+	batch /= 2;		/* Larger PCP batch to cut zone->lock contention on 8xA53 */
 	if (batch < 1)
 		batch = 1;
 

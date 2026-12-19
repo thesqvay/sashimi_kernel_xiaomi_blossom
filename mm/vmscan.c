@@ -6379,6 +6379,7 @@ static int balance_pgdat(pg_data_t *pgdat, int order, int classzone_idx)
 	struct scan_control sc = {
 		.gfp_mask = GFP_KERNEL,
 		.order = order,
+		.nr_to_reclaim = 128UL,
 		.priority = DEF_PRIORITY,
 		.may_writepage = !laptop_mode,
 		.may_unmap = 1,
