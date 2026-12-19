@@ -44,7 +44,7 @@
  *  Current using vsync that would be 16ms as period,
  *  below boost at (32, 48] seconds per boost
  */
-#define GED_DVFS_SKIP_ROUNDS 3
+#define GED_DVFS_SKIP_ROUNDS 1
 
 #ifdef GED_ENABLE_FB_DVFS
 spinlock_t gsGpuUtilLock;
