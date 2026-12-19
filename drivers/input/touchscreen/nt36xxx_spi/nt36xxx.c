@@ -286,11 +286,19 @@ return:
 *******************************************************/
 static DEFINE_SPINLOCK(nvt_irq_lock);
 
+static ktime_t nvt_irq_off_ts;
+static s64 nvt_last_irq_off_us;
+static s64 nvt_last_irq_on_us;
+static s64 nvt_last_irq_blind_us;
+
 static void nvt_irq_enable(bool enable)
 {
 	struct irq_desc *desc;
 	unsigned long flags;
 	bool do_op = false;
+	ktime_t t0 = 0;
+	s64 op_us = 0;
+	s64 blind_us = 0;
 
 	spin_lock_irqsave(&nvt_irq_lock, flags);
 	if (enable && !ts->irq_enabled) {
@@ -298,20 +306,34 @@ static void nvt_irq_enable(bool enable)
 		do_op = true;
 	} else if (!enable && ts->irq_enabled) {
 		ts->irq_enabled = false;
+		nvt_irq_off_ts = ktime_get();
 		do_op = true;
 	}
 	spin_unlock_irqrestore(&nvt_irq_lock, flags);
 
 	if (do_op) {
-		if (enable)
+		if (READ_ONCE(debug_logs))
+			t0 = ktime_get();
+		if (enable) {
 			enable_irq(ts->client->irq);
-		else
+			if (READ_ONCE(debug_logs)) {
+				ktime_t now = ktime_get();
+				op_us = ktime_us_delta(now, t0);
+				blind_us = ktime_us_delta(now, nvt_irq_off_ts);
+				WRITE_ONCE(nvt_last_irq_on_us, op_us);
+				WRITE_ONCE(nvt_last_irq_blind_us, blind_us);
+			}
+		} else {
 			disable_irq(ts->client->irq);
+			if (READ_ONCE(debug_logs)) {
+				op_us = ktime_us_delta(ktime_get(), t0);
+				WRITE_ONCE(nvt_last_irq_off_us, op_us);
+			}
+		}
 	}
-	if (READ_ONCE(debug_logs)) {
+	if (do_op && READ_ONCE(debug_logs)) {
 		desc = irq_to_desc(ts->client->irq);
-		if (desc)
-			NVT_LOG("enable=%d, desc->depth=%d\n", enable, desc->depth);
+		NVT_LOG("enable=%d, desc->depth=%d\n", enable, desc ? desc->depth : -1);
 	}
 }
 
@@ -782,26 +804,45 @@ int32_t nvt_clear_fw_status(void)
 	return 0;
 }
 
+static int nvt_last_adc_n;
+static s64 nvt_last_adc_spi_us;
+static s64 nvt_last_adc_wait_us;
+
 int32_t nvt_check_fw_status_nopage(void)
 {
 	uint8_t buf[8] = {0};
 	int32_t i = 0, ret = 0;
 	const int32_t retry = 500;
+	bool log_adc = unlikely(READ_ONCE(debug_logs));
+	s64 spi_us = 0, wait_us = 0;
 
 	for (i = 0; i < retry; i++) {
+		ktime_t ts0 = log_adc ? ktime_get() : 0;
 		buf[0] = EVENT_MAP_HANDSHAKING_or_SUB_CMD_BYTE;
 		buf[1] = 0x00;
 		ret = CTP_SPI_READ(ts->client, buf, 2);
+		if (log_adc)
+			spi_us += ktime_us_delta(ktime_get(), ts0);
 		if (ret < 0)
 			return ret;
 
-		if ((buf[1] & 0xF0) == 0xA0)
+		if ((buf[1] & 0xF0) == 0xA0) {
+			if (log_adc) {
+				WRITE_ONCE(nvt_last_adc_n, i + 1);
+				WRITE_ONCE(nvt_last_adc_spi_us, spi_us);
+				WRITE_ONCE(nvt_last_adc_wait_us, wait_us);
+			}
 			return (buf[1] & 0x01);
+		}
 
+		if (log_adc)
+			ts0 = ktime_get();
 		if (i < 12)
 			udelay(100);
 		else
 			usleep_range(150, 250);
+		if (log_adc)
+			wait_us += ktime_us_delta(ktime_get(), ts0);
 	}
 
 	NVT_ERR("failed, i=%d, buf[1]=0x%02X\n", i, buf[1]);
@@ -1898,7 +1939,8 @@ extern int32_t nvt_change_mode(uint8_t mode);
 extern int32_t nvt_read_mdata_buf(uint32_t xdata_addr, uint32_t xdata_btn_addr, int32_t *out_buf);
 
 struct nvt_diff_timing {
-	s64 lock_wait_us, cmd_us, adc_us, pipe_us, spi_rd_us, dec_us, out_us, total_us;
+	s64 lock_wait_us, page_us, cmd_us, adc_us, adc_spi_us, adc_wait_us, pipe_us, spi_rd_us, dec_us, out_us, total_us;
+	int adc_n;
 	uint8_t pipe;
 };
 
@@ -1906,7 +1948,7 @@ static int nvt_read_diff_frame_locked(struct nvt_diff_timing *tm)
 {
 	int total = ts->x_num * ts->y_num;
 	int ret = 0;
-	ktime_t t_start, t_cmd_done, t_mode_in, t_pipe_done, t_spi_done, t_end;
+	ktime_t t_start, t_page_done, t_cmd_done, t_mode_in, t_pipe_done, t_spi_done, t_end;
 	bool sent_cmd = false;
 	uint8_t cmd_buf[3] = { EVENT_MAP_HOST_CMD, TEST_MODE_2, 0x00 };
 
@@ -1916,6 +1958,7 @@ static int nvt_read_diff_frame_locked(struct nvt_diff_timing *tm)
 		return -EBUSY;
 	t_start = ktime_get();
 	ret = nvt_set_page(ts->mmap->EVENT_BUF_ADDR | EVENT_MAP_HOST_CMD);
+	t_page_done = ktime_get();
 	if (ret < 0)
 		goto out_bus;
 	sent_cmd = true;
@@ -1927,8 +1970,12 @@ static int nvt_read_diff_frame_locked(struct nvt_diff_timing *tm)
 	if (ret < 0)
 		goto out_bus;
 	t_mode_in = ktime_get();
-	tm->cmd_us = ktime_us_delta(t_cmd_done, t_start);
+	tm->page_us = ktime_us_delta(t_page_done, t_start);
+	tm->cmd_us = ktime_us_delta(t_cmd_done, t_page_done);
 	tm->adc_us = ktime_us_delta(t_mode_in, t_cmd_done);
+	tm->adc_n = READ_ONCE(nvt_last_adc_n);
+	tm->adc_spi_us = READ_ONCE(nvt_last_adc_spi_us);
+	tm->adc_wait_us = READ_ONCE(nvt_last_adc_wait_us);
 	{
 		u64 t0 = ktime_get_ns(), t1, t2, t3;
 		unsigned long flags;
