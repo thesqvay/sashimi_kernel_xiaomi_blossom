@@ -5881,7 +5881,7 @@ static int zone_batchsize(struct zone *zone)
 	/* But no more than a meg. */
 	if (batch * PAGE_SIZE > 1024 * 1024)
 		batch = (1024 * 1024) / PAGE_SIZE;
-	batch /= 4;		/* We effectively *= 4 below */
+	batch /= 2;		/* Larger PCP batch to cut zone->lock contention on 8xA53 */
 	if (batch < 1)
 		batch = 1;
 
