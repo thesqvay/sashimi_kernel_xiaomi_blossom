@@ -16,6 +16,7 @@
 #define pr_fmt(fmt) KMSG_COMPONENT ": " fmt
 
 #include <linux/module.h>
+#include <linux/sched/stat.h>
 #include <linux/kernel.h>
 #include <linux/bio.h>
 #include <linux/bitops.h>
@@ -53,6 +54,7 @@ static unsigned int num_devices = 1;
  * uncompressed in memory.
  */
 static size_t huge_class_size;
+static unsigned long zram_recomp_cursor;
 
 static const struct block_device_operations zram_devops;
 
@@ -318,7 +320,10 @@ static void mark_idle(struct zram *zram, ktime_t cutoff)
 	unsigned long nr_pages = zram->disksize >> PAGE_SHIFT;
 	int index;
 
-	for (index = 0; index < nr_pages; index++) {
+	for (scanned = 0; scanned < nr_pages; scanned++) {
+		index = zram_recomp_cursor++;
+		if (zram_recomp_cursor >= nr_pages)
+			zram_recomp_cursor = 0;
 		/*
 		 * Do not mark ZRAM_UNDER_WB slot as ZRAM_IDLE to close race.
 		 * See the comment in writeback_store.
@@ -1826,7 +1831,7 @@ static ssize_t recompress_store(struct device *dev,
 	unsigned long nr_pages = zram->disksize >> PAGE_SHIFT;
 	char *args, *param, *val, *algo = NULL;
 	u32 mode = 0, threshold = 0;
-	unsigned long index;
+	unsigned long index, limit = 0, done = 0, scanned = 0;
 	struct page *page;
 	ssize_t ret;
 
@@ -1860,6 +1865,13 @@ static ssize_t recompress_store(struct device *dev,
 
 		if (!strcmp(param, "algo")) {
 			algo = val;
+			continue;
+		}
+
+		if (!strcmp(param, "limit")) {
+			ret = kstrtoul(val, 10, &limit);
+			if (ret)
+				return ret;
 			continue;
 		}
 	}
@@ -1925,11 +1937,21 @@ static ssize_t recompress_store(struct device *dev,
 
 		err = zram_recompress(zram, index, page, threshold,
 				      prio, prio_max);
+		if (!err)
+			done++;
 next:
 		zram_slot_unlock(zram, index);
 		if (err) {
 			ret = err;
 			break;
+		}
+		if (limit && done >= limit)
+			break;
+		if (done) {
+			if (nr_running() >= 3 && (done & 15UL) == 0)
+				msleep(15);
+			else if ((done & 63UL) == 0)
+				usleep_range(1500, 2500);
 		}
 
 		cond_resched();
