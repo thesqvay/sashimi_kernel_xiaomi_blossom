@@ -2301,6 +2301,10 @@ static ssize_t disksize_store(struct device *dev,
 	}
 
 	disksize = PAGE_ALIGN(disksize);
+	/* Protect against init/fstab shrinking zram below 1536 MB on <=2.5 GB RAM (zram_min_2gb_disksize) */
+	if (disksize && totalram_pages() <= ((2560UL * SZ_1M) >> PAGE_SHIFT) &&
+	    disksize < (1536ULL * SZ_1M))
+		disksize = 1536ULL * SZ_1M;
 	if (!zram_meta_alloc(zram, disksize)) {
 		err = -ENOMEM;
 		goto out_unlock;
