@@ -1849,7 +1849,27 @@ void battery_update(struct mtk_battery *gm)
 	if (gm->algo.active == true)
 		bat_data->bat_capacity = gm->ui_soc;
 
-	power_supply_changed(bat_psy);
+	{
+		static int last_cap = -1;
+		static int last_status = -1;
+		static int last_present = -1;
+		static int last_temp_deg = -1000;
+		static unsigned long last_jiffies;
+		int cur_temp_deg = bat_data->bat_batt_temp / 10;
+
+		if (last_cap != bat_data->bat_capacity ||
+		    last_status != bat_data->bat_status ||
+		    last_present != bat_data->bat_present ||
+		    last_temp_deg != cur_temp_deg ||
+		    time_after(jiffies, last_jiffies + 60 * HZ)) {
+			last_cap = bat_data->bat_capacity;
+			last_status = bat_data->bat_status;
+			last_present = bat_data->bat_present;
+			last_temp_deg = cur_temp_deg;
+			last_jiffies = jiffies;
+			power_supply_changed(bat_psy);
+		}
+	}
 
 }
 
