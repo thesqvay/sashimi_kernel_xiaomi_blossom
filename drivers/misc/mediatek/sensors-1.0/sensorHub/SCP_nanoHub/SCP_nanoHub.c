@@ -512,7 +512,7 @@ static void SCP_sensorHub_sync_time_work(struct work_struct *work)
 
 	sensor_send_timestamp_to_hub();
 	mod_timer(&obj->sync_time_timer,
-		jiffies +  msecs_to_jiffies(SYNC_TIME_CYCLC));
+		jiffies + msecs_to_jiffies(SYNC_TIME_CYCLC * 4));
 }
 
 static void SCP_sensorHub_sync_time_func(struct timer_list *t)
