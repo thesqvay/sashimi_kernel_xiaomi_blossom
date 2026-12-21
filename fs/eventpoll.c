@@ -1811,8 +1811,9 @@ fetch_events:
 			 * We don't want to sleep if the ep_poll_callback() sends us
 			 * a wakeup in between. That's why we set the task state
 			 * to TASK_INTERRUPTIBLE before doing the checks.
+			 * Barrierless variant is safe under ep->wq.lock.
 			 */
-			set_current_state(TASK_INTERRUPTIBLE);
+			__set_current_state(TASK_INTERRUPTIBLE);
 			/*
 			 * Always short-circuit for fatal signals to allow
 			 * threads to make a timely exit without the chance of
