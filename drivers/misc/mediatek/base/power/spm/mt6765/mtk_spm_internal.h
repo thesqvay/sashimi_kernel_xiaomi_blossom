@@ -39,7 +39,7 @@
  * Config and Parameter
  **************************************/
 #define LOG_BUF_SIZE        256
-#define SPM_WAKE_PERIOD     600 /* sec */
+#define SPM_WAKE_PERIOD     1800 /* sec */
 
 /**************************************
  * Define and Declare

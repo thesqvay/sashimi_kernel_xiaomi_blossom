@@ -310,6 +310,9 @@ static void mtk_idle_cgmon_trace_log(void)
 	#if MTK_IDLE_TRACE_TAG_ENABLE
 	unsigned int diff, block, g, n;
 
+	if (cgmon_sel < 0)
+		return;
+
 	if (cgmon_sel == IDLE_TYPE_DP ||
 		cgmon_sel == IDLE_TYPE_SO3 ||
 		cgmon_sel == IDLE_TYPE_SO) {
