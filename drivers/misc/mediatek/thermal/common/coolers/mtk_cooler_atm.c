@@ -769,8 +769,66 @@ static void atm_profile_gpu_power_limit(s64 latest_latency)
 }
 #endif
 
+
+#include <linux/kobject.h>
+#include <linux/sysfs.h>
+
+bool sashimiplus_disable_thermal;
+EXPORT_SYMBOL_GPL(sashimiplus_disable_thermal);
+
+extern void mt_ppm_cpu_thermal_protect(unsigned int limited_power);
+static void set_adaptive_cpu_power_limit(unsigned int limit);
+
+static ssize_t disable_thermal_show(struct kobject *kobj,
+				    struct kobj_attribute *attr, char *buf)
+{
+	return scnprintf(buf, PAGE_SIZE, "%d\n",
+			 READ_ONCE(sashimiplus_disable_thermal) ? 1 : 0);
+}
+
+static ssize_t disable_thermal_store(struct kobject *kobj,
+				     struct kobj_attribute *attr,
+				     const char *buf, size_t count)
+{
+	bool val;
+	int ret;
+
+	ret = kstrtobool(buf, &val);
+	if (ret)
+		return ret;
+
+	WRITE_ONCE(sashimiplus_disable_thermal, val);
+	if (val) {
+		set_adaptive_cpu_power_limit(0);
+		mt_ppm_cpu_thermal_protect(0);
+	}
+	return count;
+}
+
+static struct kobj_attribute sashimiplus_thermal_attr =
+	__ATTR_RW(disable_thermal);
+
+static int __init sashimiplus_thermal_sysfs_init(void)
+{
+	struct kobject *kobj;
+
+	kobj = kobject_create_and_add("sashimiplus", kernel_kobj);
+	if (!kobj)
+		return -ENOMEM;
+
+	if (sysfs_create_file(kobj, &sashimiplus_thermal_attr.attr)) {
+		kobject_put(kobj);
+		return -ENOMEM;
+	}
+	return 0;
+}
+late_initcall(sashimiplus_thermal_sysfs_init);
+
 static void set_adaptive_cpu_power_limit(unsigned int limit)
 {
+	if (READ_ONCE(sashimiplus_disable_thermal))
+		limit = 0;
+
 #ifdef CONFIG_MTK_TINYSYS_SSPM_SUPPORT
 #if THERMAL_ENABLE_TINYSYS_SSPM && CPT_ADAPTIVE_AP_COOLER &&	\
 	PRECISE_HYBRID_POWER_BUDGET && CONTINUOUS_TM

@@ -26,11 +26,20 @@ static struct ppm_policy_data pwrthro_policy = {
 };
 
 
+extern bool sashimiplus_disable_thermal;
+
 static void ppm_pwrthro_update_limit_cb(void)
 {
 	FUNC_ENTER(FUNC_LV_POLICY);
 
 	ppm_clear_policy_limit(&pwrthro_policy);
+
+	if (READ_ONCE(sashimiplus_disable_thermal)) {
+		pwrthro_policy.req.power_budget = 0;
+		pwrthro_policy.is_activated = false;
+		FUNC_EXIT(FUNC_LV_POLICY);
+		return;
+	}
 
 	/* update limit according to power budget */
 	ppm_update_req_by_pwr(&pwrthro_policy.req);
