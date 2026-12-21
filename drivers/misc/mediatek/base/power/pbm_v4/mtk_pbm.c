@@ -235,6 +235,8 @@ unsigned long hpf_get_power_md1(void)
 	return hpfmgr->loading_md1;
 }
 
+extern bool sashimiplus_disable_thermal;
+
 static void pbm_allocate_budget_manager(void)
 {
 	int _dlpt = 0, leakage = 0, md1 = 0, dlpt = 0;
@@ -549,7 +551,7 @@ static int pbm_thread_handle(void *data)
 
 		mutex_lock(&pbm_mutex);
 		if (g_dlpt_need_do == 1) {
-			if (g_pbm_stop == 0) {
+			if (g_pbm_stop == 0 && !READ_ONCE(sashimiplus_disable_thermal)) {
 				pbm_allocate_budget_manager();
 				g_dlpt_state_sync = 0;
 			} else {
