@@ -57,6 +57,8 @@ static unsigned int num_devices = 1;
  */
 static size_t huge_class_size;
 static unsigned long zram_recomp_cursor;
+static atomic64_t zram_recomp_ok = ATOMIC64_INIT(0);
+static atomic64_t zram_recomp_saved = ATOMIC64_INIT(0);
 static struct zram *zram_auto_dev;
 static struct delayed_work zram_auto_recomp_work;
 
@@ -1814,6 +1816,9 @@ static int zram_recompress(struct zram *zram, u32 index, struct page *page,
 	zram_set_handle(zram, index, handle_new);
 	zram_set_obj_size(zram, index, comp_len_new);
 	zram_set_priority(zram, index, prio);
+	atomic64_inc(&zram_recomp_ok);
+	if (comp_len_old > comp_len_new)
+		atomic64_add(comp_len_old - comp_len_new, &zram_recomp_saved);
 
 	atomic64_add(comp_len_new, &zram->stats.compr_data_size);
 	atomic64_inc(&zram->stats.pages_stored);
@@ -2424,6 +2429,14 @@ static DEVICE_ATTR_RW(writeback_limit_enable);
 #endif
 #ifdef CONFIG_ZRAM_MULTI_COMP
 static DEVICE_ATTR_RW(recomp_algorithm);
+static ssize_t recomp_stat_show(struct device *dev,
+				struct device_attribute *attr, char *buf)
+{
+	return scnprintf(buf, PAGE_SIZE, "pages=%lld saved_bytes=%lld\n",
+			 (long long)atomic64_read(&zram_recomp_ok),
+			 (long long)atomic64_read(&zram_recomp_saved));
+}
+static DEVICE_ATTR_RO(recomp_stat);
 static DEVICE_ATTR_WO(recompress);
 #endif
 
@@ -2451,6 +2464,7 @@ static struct attribute *zram_disk_attrs[] = {
 	&dev_attr_debug_stat.attr,
 #ifdef CONFIG_ZRAM_MULTI_COMP
 	&dev_attr_recomp_algorithm.attr,
+	&dev_attr_recomp_stat.attr,
 	&dev_attr_recompress.attr,
 #endif
 	NULL,
