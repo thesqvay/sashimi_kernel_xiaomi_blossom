@@ -3579,8 +3579,12 @@ error:
 		cnmMemFree(prAdapter, prTxBfBackoffCmd);
 }
 
+extern bool sashimiplus_disable_wifi_limit;
+
 void rlmDomainSendPwrLimitCmd_V2(struct ADAPTER *prAdapter)
 {
+	if (READ_ONCE(sashimiplus_disable_wifi_limit))
+		return;
 #if (CFG_SUPPORT_SINGLE_SKU == 1)
 	uint8_t ucVersion = 0;
 	struct TX_PWR_LIMIT_DATA *pTxPwrLimitData = NULL;
@@ -4814,6 +4818,8 @@ void rlmDomainShowPwrLimitPerCh(char *message,
 
 void rlmDomainSendPwrLimitCmd(struct ADAPTER *prAdapter)
 {
+	if (READ_ONCE(sashimiplus_disable_wifi_limit))
+		return;
 	struct CMD_SET_COUNTRY_CHANNEL_POWER_LIMIT *prCmd = NULL;
 	struct CMD_SET_COUNTRY_CHANNEL_POWER_LIMIT *prCmdHE = NULL;
 	uint32_t rStatus;
@@ -4928,6 +4934,7 @@ void rlmDomainSendPwrLimitCmd(struct ADAPTER *prAdapter)
 	       prCmd->ucNum);
 
 #if CFG_SUPPORT_DYNAMIC_PWR_LIMIT
+	if (!READ_ONCE(sashimiplus_disable_wifi_limit)) {
 	rlmDomainShowPwrLimitPerCh("Old", prCmd);
 	/* apply each setting into country channel power table */
 	txPwrCtrlApplySettings(prAdapter, prCmd, bandedgeParam);
@@ -4939,6 +4946,7 @@ void rlmDomainSendPwrLimitCmd(struct ADAPTER *prAdapter)
 	txPwrCtrlApplySettings(prAdapter, prCmdHE, bandedgeParam);
 	rlmDomainShowPwrLimitPerCh("Final", prCmdHE);
 #endif /*#if (CFG_SUPPORT_PWR_LIMIT_HE == 1)*/
+	}
 #endif
 
 

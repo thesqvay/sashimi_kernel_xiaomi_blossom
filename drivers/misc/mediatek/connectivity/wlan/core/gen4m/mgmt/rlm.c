@@ -6463,10 +6463,15 @@ void rlmDummyChangeOpHandler(struct ADAPTER *prAdapter, uint8_t ucBssIndex,
 	       ucBssIndex, fgIsChangeSuccess);
 }
 
+extern bool sashimiplus_disable_wifi_limit;
+
 void rlmSetMaxTxPwrLimit(IN struct ADAPTER *prAdapter, int8_t cLimit,
 			 uint8_t ucEnable)
 {
 	struct CMD_SET_AP_CONSTRAINT_PWR_LIMIT rTxPwrLimit;
+
+	if (READ_ONCE(sashimiplus_disable_wifi_limit))
+		ucEnable = 0;
 
 	kalMemZero(&rTxPwrLimit, sizeof(rTxPwrLimit));
 	rTxPwrLimit.ucCmdVer =  0x1;
