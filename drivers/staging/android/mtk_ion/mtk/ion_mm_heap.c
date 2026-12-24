@@ -125,7 +125,7 @@ static struct page *alloc_buffer_page(struct ion_system_heap *heap,
 	bool cached = ion_buffer_cached(buffer);
 	struct ion_page_pool *pool;
 	struct page *page;
-	unsigned int order = orders[order_idx];
+	unsigned int __maybe_unused order = orders[order_idx];
 
 	if (!cached)
 		pool = heap->pools[order_idx];

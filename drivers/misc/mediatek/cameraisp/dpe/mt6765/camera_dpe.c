@@ -3866,7 +3866,7 @@ static signed int DPE_release(
 	struct inode *pInode, struct file *pFile)
 {
 	struct DPE_USER_INFO_STRUCT *pUserInfo;
-	int i;
+	int __maybe_unused i;
 	/*unsigned int Reg;*/
 
 	log_dbg("- E. UserCount: %d.", DPEInfo.UserCount);
