@@ -9622,7 +9622,9 @@ void wlanTxLifetimeUpdateStaStats(IN struct ADAPTER
 	struct STA_RECORD *prStaRec;
 	uint32_t u4DeltaTime;
 	uint32_t u4DeltaHifTxTime;
+#if CFG_ENABLE_PKT_LIFETIME_PROFILE
 	struct PKT_PROFILE *prPktProfile = &prMsduInfo->rPktProfile;
+#endif
 #if 0
 	struct QUE_MGT *prQM = &prAdapter->rQM;
 	uint32_t u4PktPrintPeriod = 0;
@@ -9730,6 +9732,7 @@ void wlanTxLifetimeTagPacket(IN struct ADAPTER *prAdapter,
 			     IN struct MSDU_INFO *prMsduInfo,
 			     IN enum ENUM_TX_PROFILING_TAG eTag)
 {
+#if CFG_ENABLE_PER_STA_STATISTICS
 	struct PKT_PROFILE *prPktProfile = &prMsduInfo->rPktProfile;
 
 	if (!wlanTxLifetimeIsProfilingEnabled(prAdapter))
@@ -9767,14 +9770,13 @@ void wlanTxLifetimeTagPacket(IN struct ADAPTER *prAdapter,
 		if (prPktProfile->fgIsValid) {
 			prPktProfile->rHifTxDoneTimestamp = (OS_SYSTIME)
 							    kalGetTimeTick();
-#if CFG_ENABLE_PER_STA_STATISTICS
 			wlanTxLifetimeUpdateStaStats(prAdapter, prMsduInfo);
-#endif
 		}
 		break;
 	default:
 		break;
 	}
+#endif
 }
 
 void wlanTxProfilingTagPacket(IN struct ADAPTER *prAdapter,
@@ -9926,7 +9928,9 @@ wlanPktTxDone(IN struct ADAPTER *prAdapter,
 	      IN enum ENUM_TX_RESULT_CODE rTxDoneStatus)
 {
 	OS_SYSTIME rCurrent = kalGetTimeTick();
+#if CFG_ENABLE_PKT_LIFETIME_PROFILE
 	struct PKT_PROFILE *prPktProfile = &prMsduInfo->rPktProfile;
+#endif
 
 	uint8_t *apucPktType[ENUM_PKT_FLAG_NUM] = {
 		(uint8_t *) DISP_STRING("INVALID"),
@@ -9944,6 +9948,7 @@ wlanPktTxDone(IN struct ADAPTER *prAdapter,
 	if (prMsduInfo->ucPktType >= ENUM_PKT_FLAG_NUM)
 		prMsduInfo->ucPktType = 0;
 
+#if CFG_ENABLE_PKT_LIFETIME_PROFILE
 	if (prPktProfile->fgIsValid &&
 		((prMsduInfo->ucPktType == ENUM_PKT_ARP) ||
 		(prMsduInfo->ucPktType == ENUM_PKT_DHCP))) {
@@ -9971,6 +9976,7 @@ wlanPktTxDone(IN struct ADAPTER *prAdapter,
 			prAdapter->prGlueInfo->u8CurrTime = sched_clock();
 		}
 	}
+#endif
 
 	DBGLOG_LIMITED(TX, INFO,
 		"TX DONE, Type[%s] Tag[0x%08x] WIDX:PID[%u:%u] Status[%u], SeqNo: %d\n",

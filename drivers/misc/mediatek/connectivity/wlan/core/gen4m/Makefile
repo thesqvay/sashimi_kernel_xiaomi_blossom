@@ -693,7 +693,7 @@ endif
 # Service git List
 # ---------------------------------------------------
 SERVICE_DIR  := wlan_service/
-MTK_WLAN_SERVICE=yes
+MTK_WLAN_SERVICE=no
 
 ifeq ($(MTK_WLAN_SERVICE), yes)
 ccflags-y += -DCONFIG_WLAN_SERVICE=1

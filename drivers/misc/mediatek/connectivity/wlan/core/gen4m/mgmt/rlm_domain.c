@@ -3583,11 +3583,12 @@ extern bool sashimiplus_disable_wifi_limit;
 
 void rlmDomainSendPwrLimitCmd_V2(struct ADAPTER *prAdapter)
 {
-	if (READ_ONCE(sashimiplus_disable_wifi_limit))
-		return;
 #if (CFG_SUPPORT_SINGLE_SKU == 1)
 	uint8_t ucVersion = 0;
 	struct TX_PWR_LIMIT_DATA *pTxPwrLimitData = NULL;
+
+	if (READ_ONCE(sashimiplus_disable_wifi_limit))
+		return;
 
 	DBGLOG(RLM, INFO, "rlmDomainSendPwrLimitCmd()\n");
 	pTxPwrLimitData = rlmDomainInitTxPwrLimitData(prAdapter);
@@ -4818,8 +4819,6 @@ void rlmDomainShowPwrLimitPerCh(char *message,
 
 void rlmDomainSendPwrLimitCmd(struct ADAPTER *prAdapter)
 {
-	if (READ_ONCE(sashimiplus_disable_wifi_limit))
-		return;
 	struct CMD_SET_COUNTRY_CHANNEL_POWER_LIMIT *prCmd = NULL;
 	struct CMD_SET_COUNTRY_CHANNEL_POWER_LIMIT *prCmdHE = NULL;
 	uint32_t rStatus;
@@ -4830,6 +4829,9 @@ void rlmDomainSendPwrLimitCmd(struct ADAPTER *prAdapter)
 	uint32_t u4SetQueryInfoLenHE;
 	uint8_t bandedgeParam[4] = { 0, 0, 0, 0 };
 	struct DOMAIN_INFO_ENTRY *prDomainInfo;
+	if (READ_ONCE(sashimiplus_disable_wifi_limit))
+		return;
+
 	/* TODO : 5G band edge */
 	prDomainInfo = rlmDomainGetDomainInfo(prAdapter);
 	if (prDomainInfo) {

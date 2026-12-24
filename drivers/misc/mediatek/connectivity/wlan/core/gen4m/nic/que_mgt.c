@@ -1037,7 +1037,9 @@ struct QUE *qmDetermineStaTxQueue(IN struct ADAPTER *prAdapter,
 	 * Record how many packages enqueue this STA
 	 * to TX during statistic intervals
 	 */
+#if CFG_ENABLE_PER_STA_STATISTICS
 	prStaRec->u4EnqueueCounter++;
+#endif
 
 	return prTxQue;
 }
@@ -1699,8 +1701,12 @@ qmDequeueTxPacketsFromPerStaQueues(IN struct ADAPTER *prAdapter,
 				QUEUE_INSERT_TAIL(prQue,
 					(struct QUE_ENTRY *)
 					prDequeuedPkt);
+#if CFG_ENABLE_PER_STA_STATISTICS
 				prStaRec->u4DeqeueuCounter++;
+#if CFG_ENABLE_PER_STA_STATISTICS
 				prQM->u4DequeueCounter++;
+#endif
+#endif
 
 				u4AvaliableResource -=
 					prDequeuedPkt->u4PageCount;

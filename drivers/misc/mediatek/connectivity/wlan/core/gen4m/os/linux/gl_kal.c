@@ -2906,7 +2906,9 @@ kalQoSFrameClassifierAndPacketInfo(IN struct GLUE_INFO *prGlueInfo,
 		break;
 	}
 
+#if CFG_SUPPORT_STATISTICS
 	STATS_TX_PKT_INFO_DISPLAY(prSkb);
+#endif
 
 	/* 4 <4.1> Check for PAL (BT over Wi-Fi) */
 	/* Move to kalBowFrameClassifier */
