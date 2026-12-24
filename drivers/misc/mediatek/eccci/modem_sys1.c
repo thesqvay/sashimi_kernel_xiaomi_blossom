@@ -267,7 +267,7 @@ int md_fsm_exp_info(int md_id, unsigned int channel_id)
 
 	if (md_info->channel_id & (1<<AP_MD_PEER_WAKEUP))
 		__pm_wakeup_event(md_info->peer_wake_lock,
-			jiffies_to_msecs(HZ));
+			jiffies_to_msecs(HZ / 4));
 	if (md_info->channel_id & (1<<AP_MD_SEQ_ERROR)) {
 		CCCI_ERROR_LOG(md->index, TAG, "MD check seq fail\n");
 		md->ops->dump_info(md, DUMP_FLAG_CCIF, NULL, 0);
