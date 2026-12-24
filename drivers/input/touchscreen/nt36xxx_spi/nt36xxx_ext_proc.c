@@ -1530,7 +1530,7 @@ static ssize_t nvt_max_power_switch_proc_read(struct file *filp, char __user *bu
 
 static ssize_t nvt_max_power_switch_proc_write(struct file *filp, const char __user *buf, size_t count, loff_t *f_pos)
 {
-	int32_t ret;
+	int32_t __maybe_unused ret;
 	int32_t tmp;
 	uint8_t max_power_switch;
 	char tmp_buf[4] = {0};

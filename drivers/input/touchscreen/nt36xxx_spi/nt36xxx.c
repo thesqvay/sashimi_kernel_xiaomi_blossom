@@ -837,10 +837,10 @@ int32_t nvt_check_fw_status_nopage(void)
 
 		if (log_adc)
 			ts0 = ktime_get();
-		if (i < 12)
-			udelay(100);
+		if (i == 0)
+			usleep_range(3000, 3200);
 		else
-			usleep_range(150, 250);
+			usleep_range(800, 1000);
 		if (log_adc)
 			wait_us += ktime_us_delta(ktime_get(), ts0);
 	}
@@ -1496,9 +1496,9 @@ bool debug_logs = false;
 static unsigned int delay_after_touch_ms = 800;
 static unsigned int idle_interval_ms = 4000;
 
-static int high_avg_limit = 45;
+static int high_avg_limit = 50;
 static int low_avg_limit = -12;
-static int high_cell_limit = 45;
+static int high_cell_limit = 50;
 static int high_area_percent = 65;
 static int low_cell_limit = -12;
 static int low_area_percent = 45;
@@ -1797,7 +1797,7 @@ static int nvt_do_fw_recovery(const char *reason, bool verbose)
 	int32_t ret = 0;
 	bool is_diff = (strcmp(reason, "DIFF") == 0);
 	ktime_t r_t0, r_t_irq_off, r_t_lk, r_t_rel, r_t_rst, r_t_fw, r_t_end, det_ts;
-	s64 r_irq_off_us = 0, r_lk_us = 0, r_rel_us = 0, r_rst_us = 0, r_fw_us = 0;
+	s64 r_irq_off_us = 0, r_lk_us = 0, r_rel_us = 0, r_rst_us = 0, r_fw_us = 0, r_rek_us = 0;
 	s64 r_irq_on_us = 0, r_tot_us = 0, react_us = 0;
 	bool r_did_work = false;
 
@@ -1844,6 +1844,11 @@ static int nvt_do_fw_recovery(const char *reason, bool verbose)
 		ret = nvt_update_firmware_fast(ts->boot_update_firmware_name);
 	}
 	r_t_fw = ktime_get();
+	if (ret == 0) {
+		ktime_t r_t_rek0 = ktime_get();
+		ret = nvt_check_fw_reset_state(RESET_STATE_NORMAL_RUN);
+		r_rek_us = ktime_us_delta(ktime_get(), r_t_rek0);
+	}
 	r_irq_off_us = ktime_us_delta(r_t_irq_off, r_t0);
 	r_lk_us = ktime_us_delta(r_t_lk, r_t_irq_off);
 	r_rel_us = ktime_us_delta(r_t_rel, r_t_lk);
@@ -1870,23 +1875,19 @@ out_unlock:
 		s64 fw_init = READ_ONCE(nvt_last_fw_init_us);
 
 		if (ret)
-			NVT_ERR("touch_recovery [FAIL]\n"
-				"  reaction_time=%lldus\n"
-				"  took=%lldus | irq_off=%lld lk=%lld rel=%lld rst=%lld fw=%lld(rst=%lld,sram=%lld,crc=%lld,boot=%lld,init=%lld) irq_on=%lld\n",
+			NVT_ERR("touch_recovery [FAIL] [|] reaction_time=%lldus [|] took=%lldus | irq_off=%lld lk=%lld rel=%lld rst=%lld fw=%lld(rst=%lld,sram=%lld,crc=%lld,boot=%lld,init=%lld,rek=%lld) irq_on=%lld\n",
 				(long long)react_us, (long long)r_tot_us,
 				(long long)r_irq_off_us, (long long)r_lk_us,
 				(long long)r_rel_us, (long long)r_rst_us, (long long)r_fw_us,
 				(long long)fw_rst, (long long)fw_sram, (long long)fw_crc,
-				(long long)fw_boot, (long long)fw_init, (long long)r_irq_on_us);
+				(long long)fw_boot, (long long)fw_init, (long long)r_rek_us, (long long)r_irq_on_us);
 		else
-			NVT_LOG("touch_recovery [SUCCEED]\n"
-				"  reaction_time=%lldus\n"
-				"  took=%lldus | irq_off=%lld lk=%lld rel=%lld rst=%lld fw=%lld(rst=%lld,sram=%lld,crc=%lld,boot=%lld,init=%lld) irq_on=%lld\n",
+			NVT_LOG("touch_recovery [SUCCEED] [|] reaction_time=%lldus [|] took=%lldus | irq_off=%lld lk=%lld rel=%lld rst=%lld fw=%lld(rst=%lld,sram=%lld,crc=%lld,boot=%lld,init=%lld,rek=%lld) irq_on=%lld\n",
 				(long long)react_us, (long long)r_tot_us,
 				(long long)r_irq_off_us, (long long)r_lk_us,
 				(long long)r_rel_us, (long long)r_rst_us, (long long)r_fw_us,
 				(long long)fw_rst, (long long)fw_sram, (long long)fw_crc,
-				(long long)fw_boot, (long long)fw_init, (long long)r_irq_on_us);
+				(long long)fw_boot, (long long)fw_init, (long long)r_rek_us, (long long)r_irq_on_us);
 	}
 	return ret;
 }
@@ -2095,9 +2096,7 @@ static int nvt_analyze_diff_frame(const struct nvt_diff_timing *tm, bool log_sum
 	if (corrupt_cnt > 0 || (min_val == max_val && min_val != 0)) {
 		diff_peak_streak = 0;
 		if (log_sum)
-			NVT_ERR("diff_check [CORRUPT]\n"
-				"  stats | corrupt=%d/%d avg=%d min=%d max=%d pipe=%u\n"
-				"  took=%lldus | irq_off=%lld lk=%lld page=%lld cmd=%lld adc=%lld(n=%d,spi=%lld,wait=%lld) rd=%lld out=%lld dec=%lld irq_on=%lld\n",
+			NVT_ERR("diff_check [CORRUPT] [|] stats: corrupt=%d/%d avg=%d min=%d max=%d pipe=%u [|] took=%lldus | irq_off=%lld lk=%lld page=%lld cmd=%lld adc=%lld(n=%d,spi=%lld,wait=%lld) rd=%lld out=%lld dec=%lld irq_on=%lld\n",
 				corrupt_cnt, total, avg_val, min_val, max_val, tm->pipe,
 				(long long)took_us, (long long)irq_off_us, (long long)tm->lock_wait_us,
 			(long long)tm->page_us, (long long)tm->cmd_us, (long long)tm->adc_us,
@@ -2110,9 +2109,7 @@ static int nvt_analyze_diff_frame(const struct nvt_diff_timing *tm, bool log_sum
 		diff_peak_streak = 0;
 		WRITE_ONCE(nvt_drift_detect_ts, ktime_get());
 		if (log_sum)
-			NVT_ERR("diff_check [DRIFT]\n"
-				"  stats | avg=%d min=%d max=%d high=%d/%d low=%d/%d pk=%d pipe=%u\n"
-				"  took=%lldus | irq_off=%lld lk=%lld page=%lld cmd=%lld adc=%lld(n=%d,spi=%lld,wait=%lld) rd=%lld out=%lld dec=%lld irq_on=%lld\n",
+			NVT_ERR("diff_check [DRIFT] [|] stats: avg=%d min=%d max=%d high=%d/%d low=%d/%d pk=%d pipe=%u [|] took=%lldus | irq_off=%lld lk=%lld page=%lld cmd=%lld adc=%lld(n=%d,spi=%lld,wait=%lld) rd=%lld out=%lld dec=%lld irq_on=%lld\n",
 				avg_val, min_val, max_val, pos_cnt, total, neg_cnt, total, peak_cnt, tm->pipe,
 				(long long)took_us, (long long)irq_off_us, (long long)tm->lock_wait_us,
 			(long long)tm->page_us, (long long)tm->cmd_us, (long long)tm->adc_us,
@@ -2125,9 +2122,7 @@ static int nvt_analyze_diff_frame(const struct nvt_diff_timing *tm, bool log_sum
 			diff_peak_streak = 0;
 			WRITE_ONCE(nvt_drift_detect_ts, ktime_get());
 			if (log_sum)
-				NVT_ERR("diff_check [PEAK]\n"
-					"  stats | avg=%d min=%d max=%d high=%d/%d low=%d/%d pk=%d/%u pipe=%u\n"
-					"  took=%lldus | irq_off=%lld lk=%lld page=%lld cmd=%lld adc=%lld(n=%d,spi=%lld,wait=%lld) rd=%lld out=%lld dec=%lld irq_on=%lld\n",
+				NVT_ERR("diff_check [PEAK] [|] stats: avg=%d min=%d max=%d high=%d/%d low=%d/%d pk=%d/%u pipe=%u [|] took=%lldus | irq_off=%lld lk=%lld page=%lld cmd=%lld adc=%lld(n=%d,spi=%lld,wait=%lld) rd=%lld out=%lld dec=%lld irq_on=%lld\n",
 					avg_val, min_val, max_val, pos_cnt, total, neg_cnt, total, peak_cnt, pk_cells, tm->pipe,
 						(long long)took_us, (long long)irq_off_us, (long long)tm->lock_wait_us,
 			(long long)tm->page_us, (long long)tm->cmd_us, (long long)tm->adc_us,
@@ -2139,9 +2134,7 @@ static int nvt_analyze_diff_frame(const struct nvt_diff_timing *tm, bool log_sum
 		diff_peak_streak = 0;
 	}
 	if (log_sum)
-		NVT_LOG("diff_check [OK]\n"
-			"  stats | avg=%d min=%d max=%d high=%d/%d low=%d/%d pk=%d pipe=%u\n"
-			"  took=%lldus | irq_off=%lld lk=%lld page=%lld cmd=%lld adc=%lld(n=%d,spi=%lld,wait=%lld) rd=%lld out=%lld dec=%lld irq_on=%lld\n",
+		NVT_LOG("diff_check [OK] [|] stats: avg=%d min=%d max=%d high=%d/%d low=%d/%d pk=%d pipe=%u [|] took=%lldus | irq_off=%lld lk=%lld page=%lld cmd=%lld adc=%lld(n=%d,spi=%lld,wait=%lld) rd=%lld out=%lld dec=%lld irq_on=%lld\n",
 			avg_val, min_val, max_val, pos_cnt, total, neg_cnt, total, peak_cnt, tm->pipe,
 			(long long)took_us, (long long)irq_off_us, (long long)tm->lock_wait_us,
 			(long long)tm->page_us, (long long)tm->cmd_us, (long long)tm->adc_us,
@@ -2161,6 +2154,7 @@ static void nvt_diff_check_func(struct work_struct *work)
 	if (!bTouchIsAwake || atomic_read(&nvt_fb_is_blanked) || (ts && ts->dev_pm_suspend) ||
 	    !READ_ONCE(drift_monitor_enable) || atomic_read(&active_fingers) > 0)
 		return;
+
 	{
 		ktime_t lk_t0 = ktime_get();
 		mutex_lock(&ts->lock);
