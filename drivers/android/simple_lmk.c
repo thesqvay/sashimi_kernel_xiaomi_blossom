@@ -9,6 +9,7 @@
 #include <linux/freezer.h>
 #include <linux/kthread.h>
 #include <linux/mm.h>
+#include <linux/swap.h>
 #include <linux/moduleparam.h>
 #include <linux/oom.h>
 #include <linux/sched/mm.h>
@@ -474,6 +475,11 @@ static int simple_lmk_vmpressure_cb(struct notifier_block *nb,
 				    unsigned long pressure, void *data)
 {
 	if (pressure >= slmk_vmpressure) {
+		/* Defer killing cached apps while zram still has >25% free space */
+		if (pressure < 100 && total_swap_pages > 0 &&
+		    get_nr_swap_pages() > (total_swap_pages >> 2))
+			return NOTIFY_OK;
+
 		atomic_set(&needs_reclaim, 1);
 		smp_mb__after_atomic();
 		if (waitqueue_active(&oom_waitq))
