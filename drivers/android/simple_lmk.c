@@ -471,12 +471,16 @@ void simple_lmk_mm_freed(struct mm_struct *mm)
 static unsigned short slmk_vmpressure __read_mostly = 75;
 module_param(slmk_vmpressure, short, 0644);
 
+static unsigned short slmk_emergency_mb __read_mostly = 24;
+module_param(slmk_emergency_mb, ushort, 0644);
+
 static int simple_lmk_vmpressure_cb(struct notifier_block *nb,
 				    unsigned long pressure, void *data)
 {
 	unsigned short target_pct = READ_ONCE(slmk_vmpressure);
+	unsigned short emerg_mb = READ_ONCE(slmk_emergency_mb);
 	long free_ram = global_zone_page_state(NR_FREE_PAGES);
-	long emergency_ram = totalreserve_pages + (24UL << (20 - PAGE_SHIFT));
+	long emergency_ram = totalreserve_pages + ((unsigned long)emerg_mb << (20 - PAGE_SHIFT));
 	bool zram_full = false;
 
 	if (total_swap_pages > 0) {
