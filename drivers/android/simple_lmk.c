@@ -468,28 +468,28 @@ void simple_lmk_mm_freed(struct mm_struct *mm)
 	read_unlock(&mm_free_lock);
 }
 
-static unsigned short slmk_vmpressure __read_mostly = 99;
+static unsigned short slmk_vmpressure __read_mostly = 75;
 module_param(slmk_vmpressure, short, 0644);
-
-static unsigned short zram_max_pct __read_mostly = 50;
-module_param(zram_max_pct, ushort, 0644);
 
 static int simple_lmk_vmpressure_cb(struct notifier_block *nb,
 				    unsigned long pressure, void *data)
 {
-	if (pressure >= slmk_vmpressure) {
-		unsigned short max_pct = READ_ONCE(zram_max_pct);
+	unsigned short target_pct = READ_ONCE(slmk_vmpressure);
+	long free_ram = global_zone_page_state(NR_FREE_PAGES);
+	long emergency_ram = totalreserve_pages + (24UL << (20 - PAGE_SHIFT));
+	bool zram_full = false;
 
-		if (pressure < 100 && max_pct > 0 && max_pct <= 100 &&
-		    total_swap_pages > 0) {
-			long free_sw = get_nr_swap_pages();
-			long tot_sw = total_swap_pages;
+	if (total_swap_pages > 0) {
+		long free_sw = get_nr_swap_pages();
+		long tot_sw = total_swap_pages;
 
-			if (free_sw > 0 &&
-			    (tot_sw - free_sw) * 100 < tot_sw * max_pct)
-				return NOTIFY_OK;
-		}
+		if (free_sw <= 0 || (tot_sw - free_sw) * 100 >= tot_sw * target_pct)
+			zram_full = true;
+	} else if (pressure >= target_pct) {
+		zram_full = true;
+	}
 
+	if (zram_full || free_ram <= emergency_ram) {
 		atomic_set(&needs_reclaim, 1);
 		smp_mb__after_atomic();
 		if (waitqueue_active(&oom_waitq))
