@@ -1881,7 +1881,7 @@ static int nvt_do_fw_recovery(const char *reason, bool verbose)
 	int32_t ret = 0;
 	bool is_diff = (strcmp(reason, "DIFF") == 0);
 	ktime_t r_t0, r_t_irq_off, r_t_lk, r_t_rel, r_t_rst, r_t_fw, r_t_end, det_ts;
-	s64 r_irq_off_us = 0, r_lk_us = 0, r_rel_us = 0, r_rst_us = 0, r_fw_us = 0, r_rek_us = 0;
+	s64 r_irq_off_us = 0, r_lk_us = 0, r_rel_us = 0, r_rst_us = 0, r_fw_us = 0;
 	s64 r_irq_on_us = 0, r_tot_us = 0, react_us = 0;
 	bool r_did_work = false;
 
@@ -1928,11 +1928,7 @@ static int nvt_do_fw_recovery(const char *reason, bool verbose)
 		ret = nvt_update_firmware_fast(ts->boot_update_firmware_name);
 	}
 	r_t_fw = ktime_get();
-	if (ret == 0) {
-		ktime_t r_t_rek0 = ktime_get();
-		ret = nvt_check_fw_reset_state(RESET_STATE_NORMAL_RUN);
-		r_rek_us = ktime_us_delta(ktime_get(), r_t_rek0);
-	}
+
 	r_irq_off_us = ktime_us_delta(r_t_irq_off, r_t0);
 	r_lk_us = ktime_us_delta(r_t_lk, r_t_irq_off);
 	r_rel_us = ktime_us_delta(r_t_rel, r_t_lk);
@@ -1959,31 +1955,31 @@ out_unlock:
 		s64 fw_init = READ_ONCE(nvt_last_fw_init_us);
 
 		if (ret) {
-			NVT_ERR("touch_recovery [FAIL] [|] reaction_time=%lldus [|] took=%lldus | irq_off=%lld lk=%lld rel=%lld rst=%lld fw=%lld(rst=%lld,sram=%lld,crc=%lld,boot=%lld,init=%lld,rek=%lld) irq_on=%lld\n",
+			NVT_ERR("touch_recovery [FAIL] [|] reaction_time=%lldus [|] took=%lldus | irq_off=%lld lk=%lld rel=%lld rst=%lld fw=%lld(rst=%lld,sram=%lld,crc=%lld,boot=%lld,init=%lld) irq_on=%lld\n",
 				(long long)react_us, (long long)r_tot_us,
 				(long long)r_irq_off_us, (long long)r_lk_us,
 				(long long)r_rel_us, (long long)r_rst_us, (long long)r_fw_us,
 				(long long)fw_rst, (long long)fw_sram, (long long)fw_crc,
-				(long long)fw_boot, (long long)fw_init, (long long)r_rek_us, (long long)r_irq_on_us);
-			nvt_drift_log_append("touch_recovery [FAIL] [|] reaction_time=%lldus [|] took=%lldus | irq_off=%lld lk=%lld rel=%lld rst=%lld fw=%lld(rst=%lld,sram=%lld,crc=%lld,boot=%lld,init=%lld,rek=%lld) irq_on=%lld\n",
+				(long long)fw_boot, (long long)fw_init, (long long)r_irq_on_us);
+			nvt_drift_log_append("touch_recovery [FAIL] [|] reaction_time=%lldus [|] took=%lldus | irq_off=%lld lk=%lld rel=%lld rst=%lld fw=%lld(rst=%lld,sram=%lld,crc=%lld,boot=%lld,init=%lld) irq_on=%lld\n",
 				(long long)react_us, (long long)r_tot_us,
 				(long long)r_irq_off_us, (long long)r_lk_us,
 				(long long)r_rel_us, (long long)r_rst_us, (long long)r_fw_us,
 				(long long)fw_rst, (long long)fw_sram, (long long)fw_crc,
-				(long long)fw_boot, (long long)fw_init, (long long)r_rek_us, (long long)r_irq_on_us);
+				(long long)fw_boot, (long long)fw_init, (long long)r_irq_on_us);
 		} else {
 			NVT_LOG("touch_recovery [SUCCEED] [|] reaction_time=%lldus [|] took=%lldus | irq_off=%lld lk=%lld rel=%lld rst=%lld fw=%lld(rst=%lld,sram=%lld,crc=%lld,boot=%lld,init=%lld,rek=%lld) irq_on=%lld\n",
 				(long long)react_us, (long long)r_tot_us,
 				(long long)r_irq_off_us, (long long)r_lk_us,
 				(long long)r_rel_us, (long long)r_rst_us, (long long)r_fw_us,
 				(long long)fw_rst, (long long)fw_sram, (long long)fw_crc,
-				(long long)fw_boot, (long long)fw_init, (long long)r_rek_us, (long long)r_irq_on_us);
+				(long long)fw_boot, (long long)fw_init, (long long)r_irq_on_us);
 			nvt_drift_log_append("touch_recovery [SUCCEED] [|] reaction_time=%lldus [|] took=%lldus | irq_off=%lld lk=%lld rel=%lld rst=%lld fw=%lld(rst=%lld,sram=%lld,crc=%lld,boot=%lld,init=%lld,rek=%lld) irq_on=%lld\n",
 				(long long)react_us, (long long)r_tot_us,
 				(long long)r_irq_off_us, (long long)r_lk_us,
 				(long long)r_rel_us, (long long)r_rst_us, (long long)r_fw_us,
 				(long long)fw_rst, (long long)fw_sram, (long long)fw_crc,
-				(long long)fw_boot, (long long)fw_init, (long long)r_rek_us, (long long)r_irq_on_us);
+				(long long)fw_boot, (long long)fw_init, (long long)r_irq_on_us);
 		}
 	}
 	return ret;

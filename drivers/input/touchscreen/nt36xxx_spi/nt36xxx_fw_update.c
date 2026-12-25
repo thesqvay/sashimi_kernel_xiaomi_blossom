@@ -753,7 +753,7 @@ s64 nvt_last_fw_init_us;
 static int32_t nvt_download_firmware_hw_crc(void)
 {
 	uint8_t retry = 0;
-	bool log_fw = unlikely(READ_ONCE(debug_logs));
+	bool log_fw = unlikely(READ_ONCE(debug_logs)) || atomic_read(&recovery_in_progress);
 	ktime_t t0 = log_fw ? ktime_get() : 0;
 	ktime_t ts_step = t0;
 	s64 rst_us = 0, sram_us = 0, crc_us = 0, boot_us = 0, init_us = 0;
