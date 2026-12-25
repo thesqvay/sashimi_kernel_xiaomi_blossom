@@ -441,7 +441,8 @@ static struct ctl_table kern_table[] = {
 		.data		= &sysctl_sched_migration_cost,
 		.maxlen		= sizeof(unsigned int),
 		.mode		= 0644,
-		.proc_handler	= proc_dointvec,
+		.proc_handler	= proc_dointvec_minmax_skip_init,
+		.extra1		= SYSCTL_ZERO,
 	},
 #ifdef CONFIG_SCHED_DEBUG
 	{
@@ -2759,7 +2760,7 @@ static int do_proc_dointvec_minmax_conv(bool *negp, unsigned long *lvalp,
 int proc_dointvec_minmax_skip_init(struct ctl_table *table, int write,
 		  void *buffer, size_t *lenp, loff_t *ppos)
 {
-	if (write && strcmp(current->comm, "init") == 0)
+	if (write && (!strcmp(current->comm, "init") || !strcmp(current->comm, "vendor_init")))
 		return 0;
 	return proc_dointvec_minmax(table, write, buffer, lenp, ppos);
 }

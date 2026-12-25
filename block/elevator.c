@@ -1060,7 +1060,7 @@ ssize_t elv_iosched_store(struct request_queue *q, const char *name,
 {
 	int ret;
 
-	if (strcmp(current->comm, "init") == 0)
+	if ((!strcmp(current->comm, "init") || !strcmp(current->comm, "vendor_init")))
 		return count;
 
 	if (!(q->mq_ops || q->request_fn) || !elv_support_iosched(q))

@@ -7730,7 +7730,7 @@ int watermark_scale_factor_sysctl_handler(struct ctl_table *table, int write,
 {
 	int rc;
 
-	if (write && strcmp(current->comm, "init") == 0)
+	if (write && (!strcmp(current->comm, "init") || !strcmp(current->comm, "vendor_init")))
 		return 0;
 
 	rc = proc_dointvec_minmax(table, write, buffer, length, ppos);

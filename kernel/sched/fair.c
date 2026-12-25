@@ -37,8 +37,8 @@
  *
  * (default: 6ms * (1 + ilog(ncpus)), units: nanoseconds)
  */
-unsigned int sysctl_sched_latency			= 8000000ULL;
-unsigned int normalized_sysctl_sched_latency		= 4000000ULL;
+unsigned int sysctl_sched_latency			= 12000000ULL;
+unsigned int normalized_sysctl_sched_latency		= 12000000ULL;
 
 /*
  * Enable/disable honoring sync flag in energy-aware wakeups.
@@ -68,8 +68,8 @@ enum sched_tunable_scaling sysctl_sched_tunable_scaling = SCHED_TUNABLESCALING_N
  *
  * (default: 0.75 msec * (1 + ilog(ncpus)), units: nanoseconds)
  */
-unsigned int sysctl_sched_min_granularity		= 1000000ULL;
-unsigned int normalized_sysctl_sched_min_granularity	= 500000ULL;
+unsigned int sysctl_sched_min_granularity		= 1500000ULL;
+unsigned int normalized_sysctl_sched_min_granularity	= 1500000ULL;
 
 /*
  * This value is kept at sysctl_sched_latency/sysctl_sched_min_granularity
@@ -91,8 +91,8 @@ unsigned int sysctl_sched_child_runs_first __read_mostly;
  *
  * (default: 1 msec * (1 + ilog(ncpus)), units: nanoseconds)
  */
-unsigned int sysctl_sched_wakeup_granularity		= 300000UL;
-unsigned int normalized_sysctl_sched_wakeup_granularity	= 300000UL;
+unsigned int sysctl_sched_wakeup_granularity		= 1000000UL;
+unsigned int normalized_sysctl_sched_wakeup_granularity	= 1000000UL;
 
 const_debug unsigned int sysctl_sched_migration_cost	= 1500000UL;
 
@@ -629,7 +629,7 @@ int sched_proc_update_handler(struct ctl_table *table, int write,
 {
 	int ret;
 
-	if (write && strcmp(current->comm, "init") == 0)
+	if (write && (!strcmp(current->comm, "init") || !strcmp(current->comm, "vendor_init")))
 		return 0;
 
 	ret = proc_dointvec_minmax(table, write, buffer, lenp, ppos);

@@ -526,7 +526,7 @@ int dirty_background_ratio_handler(struct ctl_table *table, int write,
 {
 	int ret;
 
-	if (write && strcmp(current->comm, "init") == 0)
+	if (write && (!strcmp(current->comm, "init") || !strcmp(current->comm, "vendor_init")))
 		return 0;
 
 	ret = proc_dointvec_minmax(table, write, buffer, lenp, ppos);
@@ -559,7 +559,7 @@ int dirty_ratio_handler(struct ctl_table *table, int write, void *buffer,
 	int old_ratio;
 	int ret;
 
-	if (write && strcmp(current->comm, "init") == 0)
+	if (write && (!strcmp(current->comm, "init") || !strcmp(current->comm, "vendor_init")))
 		return 0;
 
 	old_ratio = vm_dirty_ratio;
