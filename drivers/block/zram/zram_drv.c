@@ -1959,10 +1959,10 @@ next:
 		if (limit && done >= limit)
 			break;
 		if (done) {
-			if (nr_running() >= 5 && (done & 31UL) == 0)
-				msleep(10);
-			else if ((done & 127UL) == 0)
-				usleep_range(500, 1000);
+			if (nr_running() >= 3 && (done & 15UL) == 0)
+				msleep(15);
+			else if ((done & 63UL) == 0)
+				usleep_range(1500, 2500);
 		}
 
 		cond_resched();
