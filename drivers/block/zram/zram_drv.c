@@ -1920,10 +1920,11 @@ static ssize_t recompress_store(struct device *dev,
 
 	ret = len;
 	for (scanned = 0; scanned < nr_pages; scanned++) {
+		int err = 0;
+
 		index = zram_recomp_cursor++;
 		if (zram_recomp_cursor >= nr_pages)
 			zram_recomp_cursor = 0;
-		int err = 0;
 
 		if (!zram_slot_trylock(zram, index))
 			continue;
