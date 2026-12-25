@@ -1730,6 +1730,89 @@ static struct kobj_attribute nvt_attr_spi_read_stats =
 	__ATTR(spi_read_stats, 0644, touch_stats_show, touch_stats_store);
 NVT_UINT_ATTR(expected_frame_period_us, expected_frame_period_us, 0U, 100000U);
 
+static DEFINE_SPINLOCK(nvt_drift_log_lock);
+static char nvt_drift_log_buf[PAGE_SIZE];
+static size_t nvt_drift_log_len;
+
+static void nvt_drift_log_append(const char *fmt, ...)
+{
+	char line[384];
+	va_list args;
+	unsigned long flags;
+	u64 ts_ns = ktime_get_boottime_ns();
+	unsigned long rem_nsec = do_div(ts_ns, 1000000000ULL);
+	int pfx_len, msg_len, tot_len;
+
+	pfx_len = scnprintf(line, sizeof(line), "[%5lu.%06lu] ",
+			    (unsigned long)ts_ns, rem_nsec / 1000UL);
+	va_start(args, fmt);
+	msg_len = vscnprintf(line + pfx_len, sizeof(line) - pfx_len, fmt, args);
+	va_end(args);
+
+	tot_len = pfx_len + msg_len;
+	if (tot_len <= 0)
+		return;
+	if (tot_len >= (int)sizeof(line))
+		tot_len = sizeof(line) - 1;
+	if (line[tot_len - 1] != '\n') {
+		if (tot_len < (int)sizeof(line) - 1) {
+			line[tot_len++] = '\n';
+			line[tot_len] = '\0';
+		} else {
+			line[tot_len - 1] = '\n';
+		}
+	}
+
+	spin_lock_irqsave(&nvt_drift_log_lock, flags);
+	if ((size_t)tot_len >= sizeof(nvt_drift_log_buf) - 1) {
+		size_t keep = sizeof(nvt_drift_log_buf) - 1;
+		memcpy(nvt_drift_log_buf, line + tot_len - keep, keep);
+		nvt_drift_log_len = keep;
+		nvt_drift_log_buf[nvt_drift_log_len] = '\0';
+	} else {
+		while (nvt_drift_log_len + (size_t)tot_len >= sizeof(nvt_drift_log_buf)) {
+			char *nl = memchr(nvt_drift_log_buf, '\n', nvt_drift_log_len);
+			if (!nl) {
+				nvt_drift_log_len = 0;
+				break;
+			}
+			size_t drop = (size_t)(nl - nvt_drift_log_buf) + 1;
+			memmove(nvt_drift_log_buf, nl + 1, nvt_drift_log_len - drop);
+			nvt_drift_log_len -= drop;
+		}
+		memcpy(nvt_drift_log_buf + nvt_drift_log_len, line, tot_len);
+		nvt_drift_log_len += (size_t)tot_len;
+		nvt_drift_log_buf[nvt_drift_log_len] = '\0';
+	}
+	spin_unlock_irqrestore(&nvt_drift_log_lock, flags);
+}
+
+static ssize_t drift_log_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
+{
+	unsigned long flags;
+	ssize_t ret;
+
+	spin_lock_irqsave(&nvt_drift_log_lock, flags);
+	ret = scnprintf(buf, PAGE_SIZE, "%s", nvt_drift_log_buf);
+	spin_unlock_irqrestore(&nvt_drift_log_lock, flags);
+	return ret;
+}
+
+static ssize_t drift_log_store(struct kobject *kobj, struct kobj_attribute *attr,
+			       const char *buf, size_t count)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&nvt_drift_log_lock, flags);
+	nvt_drift_log_len = 0;
+	nvt_drift_log_buf[0] = '\0';
+	spin_unlock_irqrestore(&nvt_drift_log_lock, flags);
+	return count;
+}
+
+static struct kobj_attribute nvt_attr_drift_log =
+	__ATTR(drift_log, 0644, drift_log_show, drift_log_store);
+
 static struct attribute *nvt_dm_attrs[] = {
 	&nvt_attr_spi_flash_speed_x10.attr,
 	&nvt_attr_drift_monitor_enable.attr,
@@ -1749,6 +1832,7 @@ static struct attribute *nvt_dm_attrs[] = {
 	&nvt_attr_touch_stats.attr,
 	&nvt_attr_spi_read_stats.attr,
 	&nvt_attr_expected_frame_period_us.attr,
+	&nvt_attr_drift_log.attr,
 	NULL,
 };
 
@@ -1874,20 +1958,33 @@ out_unlock:
 		s64 fw_boot = READ_ONCE(nvt_last_fw_boot_us);
 		s64 fw_init = READ_ONCE(nvt_last_fw_init_us);
 
-		if (ret)
+		if (ret) {
 			NVT_ERR("touch_recovery [FAIL] [|] reaction_time=%lldus [|] took=%lldus | irq_off=%lld lk=%lld rel=%lld rst=%lld fw=%lld(rst=%lld,sram=%lld,crc=%lld,boot=%lld,init=%lld,rek=%lld) irq_on=%lld\n",
 				(long long)react_us, (long long)r_tot_us,
 				(long long)r_irq_off_us, (long long)r_lk_us,
 				(long long)r_rel_us, (long long)r_rst_us, (long long)r_fw_us,
 				(long long)fw_rst, (long long)fw_sram, (long long)fw_crc,
 				(long long)fw_boot, (long long)fw_init, (long long)r_rek_us, (long long)r_irq_on_us);
-		else
+			nvt_drift_log_append("touch_recovery [FAIL] [|] reaction_time=%lldus [|] took=%lldus | irq_off=%lld lk=%lld rel=%lld rst=%lld fw=%lld(rst=%lld,sram=%lld,crc=%lld,boot=%lld,init=%lld,rek=%lld) irq_on=%lld\n",
+				(long long)react_us, (long long)r_tot_us,
+				(long long)r_irq_off_us, (long long)r_lk_us,
+				(long long)r_rel_us, (long long)r_rst_us, (long long)r_fw_us,
+				(long long)fw_rst, (long long)fw_sram, (long long)fw_crc,
+				(long long)fw_boot, (long long)fw_init, (long long)r_rek_us, (long long)r_irq_on_us);
+		} else {
 			NVT_LOG("touch_recovery [SUCCEED] [|] reaction_time=%lldus [|] took=%lldus | irq_off=%lld lk=%lld rel=%lld rst=%lld fw=%lld(rst=%lld,sram=%lld,crc=%lld,boot=%lld,init=%lld,rek=%lld) irq_on=%lld\n",
 				(long long)react_us, (long long)r_tot_us,
 				(long long)r_irq_off_us, (long long)r_lk_us,
 				(long long)r_rel_us, (long long)r_rst_us, (long long)r_fw_us,
 				(long long)fw_rst, (long long)fw_sram, (long long)fw_crc,
 				(long long)fw_boot, (long long)fw_init, (long long)r_rek_us, (long long)r_irq_on_us);
+			nvt_drift_log_append("touch_recovery [SUCCEED] [|] reaction_time=%lldus [|] took=%lldus | irq_off=%lld lk=%lld rel=%lld rst=%lld fw=%lld(rst=%lld,sram=%lld,crc=%lld,boot=%lld,init=%lld,rek=%lld) irq_on=%lld\n",
+				(long long)react_us, (long long)r_tot_us,
+				(long long)r_irq_off_us, (long long)r_lk_us,
+				(long long)r_rel_us, (long long)r_rst_us, (long long)r_fw_us,
+				(long long)fw_rst, (long long)fw_sram, (long long)fw_crc,
+				(long long)fw_boot, (long long)fw_init, (long long)r_rek_us, (long long)r_irq_on_us);
+		}
 	}
 	return ret;
 }
@@ -2115,6 +2212,12 @@ static int nvt_analyze_diff_frame(const struct nvt_diff_timing *tm, bool log_sum
 			(long long)tm->page_us, (long long)tm->cmd_us, (long long)tm->adc_us,
 			tm->adc_n, (long long)tm->adc_spi_us, (long long)tm->adc_wait_us,
 			(long long)tm->spi_rd_us, (long long)tm->out_us, (long long)dec_real_us, (long long)irq_on_us);
+		nvt_drift_log_append("diff_check [DRIFT] [|] stats: avg=%d min=%d max=%d high=%d/%d low=%d/%d pk=%d pipe=%u [|] took=%lldus | irq_off=%lld lk=%lld page=%lld cmd=%lld adc=%lld(n=%d,spi=%lld,wait=%lld) rd=%lld out=%lld dec=%lld irq_on=%lld\n",
+				avg_val, min_val, max_val, pos_cnt, total, neg_cnt, total, peak_cnt, tm->pipe,
+				(long long)took_us, (long long)irq_off_us, (long long)tm->lock_wait_us,
+			(long long)tm->page_us, (long long)tm->cmd_us, (long long)tm->adc_us,
+			tm->adc_n, (long long)tm->adc_spi_us, (long long)tm->adc_wait_us,
+			(long long)tm->spi_rd_us, (long long)tm->out_us, (long long)dec_real_us, (long long)irq_on_us);
 		return 1;
 	}
 	if (pk_hi > 0 && peak_cnt >= (int)pk_cells) {
@@ -2123,6 +2226,12 @@ static int nvt_analyze_diff_frame(const struct nvt_diff_timing *tm, bool log_sum
 			WRITE_ONCE(nvt_drift_detect_ts, ktime_get());
 			if (log_sum)
 				NVT_ERR("diff_check [PEAK] [|] stats: avg=%d min=%d max=%d high=%d/%d low=%d/%d pk=%d/%u pipe=%u [|] took=%lldus | irq_off=%lld lk=%lld page=%lld cmd=%lld adc=%lld(n=%d,spi=%lld,wait=%lld) rd=%lld out=%lld dec=%lld irq_on=%lld\n",
+					avg_val, min_val, max_val, pos_cnt, total, neg_cnt, total, peak_cnt, pk_cells, tm->pipe,
+						(long long)took_us, (long long)irq_off_us, (long long)tm->lock_wait_us,
+			(long long)tm->page_us, (long long)tm->cmd_us, (long long)tm->adc_us,
+			tm->adc_n, (long long)tm->adc_spi_us, (long long)tm->adc_wait_us,
+			(long long)tm->spi_rd_us, (long long)tm->out_us, (long long)dec_real_us, (long long)irq_on_us);
+			nvt_drift_log_append("diff_check [PEAK] [|] stats: avg=%d min=%d max=%d high=%d/%d low=%d/%d pk=%d/%u pipe=%u [|] took=%lldus | irq_off=%lld lk=%lld page=%lld cmd=%lld adc=%lld(n=%d,spi=%lld,wait=%lld) rd=%lld out=%lld dec=%lld irq_on=%lld\n",
 					avg_val, min_val, max_val, pos_cnt, total, neg_cnt, total, peak_cnt, pk_cells, tm->pipe,
 						(long long)took_us, (long long)irq_off_us, (long long)tm->lock_wait_us,
 			(long long)tm->page_us, (long long)tm->cmd_us, (long long)tm->adc_us,
@@ -3086,6 +3195,8 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 			kobject_put(builtin_mod);
 	}
 	if (nvt_dm_mod_kobj) {
+		if (sysfs_create_file(nvt_dm_mod_kobj, &nvt_attr_drift_log.attr))
+			NVT_ERR("nvt_drift_monitor: failed to create root drift_log\n");
 		nvt_dm_params_kobj = kobject_create_and_add("parameters", nvt_dm_mod_kobj);
 		if (!nvt_dm_params_kobj || sysfs_create_group(nvt_dm_params_kobj, &nvt_dm_attr_group)) {
 			if (nvt_dm_params_kobj) {
