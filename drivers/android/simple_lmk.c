@@ -475,9 +475,9 @@ static int simple_lmk_vmpressure_cb(struct notifier_block *nb,
 				    unsigned long pressure, void *data)
 {
 	if (pressure >= slmk_vmpressure) {
-		/* Defer killing cached apps while zram still has >25% free space */
+		/* Defer killing cached apps while zram still has >50% free space */
 		if (pressure < 100 && total_swap_pages > 0 &&
-		    get_nr_swap_pages() > (total_swap_pages >> 2))
+		    get_nr_swap_pages() > (total_swap_pages >> 1))
 			return NOTIFY_OK;
 
 		atomic_set(&needs_reclaim, 1);
