@@ -3837,7 +3837,7 @@ static int32_t nvt_ts_resume(struct device *dev)
 #if NVT_TOUCH_DIFF_CHECK
 	if (nvt_diff_check_wq && READ_ONCE(drift_monitor_enable))
 		mod_delayed_work(nvt_diff_check_wq, &nvt_diff_check_work,
-				 msecs_to_jiffies(clamp_t(unsigned int, READ_ONCE(idle_interval_ms), 500U, 60000U)));
+				 msecs_to_jiffies(max(2000U, clamp_t(unsigned int, READ_ONCE(idle_interval_ms), 500U, 60000U))));
 #endif
 #if NVT_TOUCH_ESD_PROTECT
 	nvt_esd_check_enable(true);
