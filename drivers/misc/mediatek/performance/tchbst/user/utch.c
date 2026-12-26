@@ -263,6 +263,24 @@ static const struct file_operations fop = {
 	.llseek = seq_lseek,
 	.release = single_release,
 };
+extern bool sashimiplus_touch_boost;
+
+void sashimiplus_apply_touch_boost(bool enable)
+{
+	int i;
+
+	mutex_lock(&notify_lock);
+	touch_boost_value = enable ? 65 : TOUCH_BOOST_EAS;
+	touch_boost_opp = enable ? 0 : TOUCH_BOOST_OPP;
+	touch_boost_duration = enable ? 150000000ULL : TOUCH_TIMEOUT_NSEC;
+	if (target_freq) {
+		for (i = 0; i < perfmgr_clusters; i++)
+			target_freq[i].min =
+				mt_cpufreq_get_freq_by_idx(i, touch_boost_opp);
+	}
+	mutex_unlock(&notify_lock);
+}
+
 /*--------------------INIT------------------------*/
 int init_utch(struct proc_dir_entry *parent)
 {
@@ -275,11 +293,11 @@ int init_utch(struct proc_dir_entry *parent)
 	/*create usr touch root procfs*/
 	usrtch_root = proc_mkdir("user", parent);
 
-	touch_boost_value = TOUCH_BOOST_EAS;
+	touch_boost_value = READ_ONCE(sashimiplus_touch_boost) ? 65 : TOUCH_BOOST_EAS;
 
 	touch_event = 2;
-	touch_boost_opp = TOUCH_BOOST_OPP;
-	touch_boost_duration = TOUCH_TIMEOUT_NSEC;
+	touch_boost_opp = READ_ONCE(sashimiplus_touch_boost) ? 0 : TOUCH_BOOST_OPP;
+	touch_boost_duration = READ_ONCE(sashimiplus_touch_boost) ? 150000000ULL : TOUCH_TIMEOUT_NSEC;
 	active_time = TOUCH_FSTB_ACTIVE_US;
 
 	target_freq = kcalloc(perfmgr_clusters,
