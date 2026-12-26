@@ -1,3 +1,4 @@
+#include <linux/sashimiplus.h>
 /*
  * sysctl.c: General linux system control interface
  *
@@ -435,6 +436,13 @@ static struct ctl_table kern_table[] = {
 		.proc_handler	= sched_proc_update_handler,
 		.extra1		= &min_sched_tunable_scaling,
 		.extra2		= &max_sched_tunable_scaling,
+	},
+	{
+		.procname	= "wq_power_efficient",
+		.data		= &wq_power_efficient,
+		.maxlen		= sizeof(bool),
+		.mode		= 0644,
+		.proc_handler	= proc_dobool,
 	},
 	{
 		.procname	= "sched_migration_cost_ns",

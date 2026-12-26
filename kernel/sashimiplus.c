@@ -95,13 +95,38 @@ static struct kobj_attribute sashimiplus_thermal_attr =
 	__ATTR_RW(disable_thermal);
 static struct kobj_attribute sashimiplus_wifi_attr =
 	__ATTR_RW(disable_wifi_limit);
+static ssize_t wq_power_efficient_show(struct kobject *kobj,
+				       struct kobj_attribute *attr, char *buf)
+{
+	return scnprintf(buf, PAGE_SIZE, "%d\n",
+			 READ_ONCE(wq_power_efficient) ? 1 : 0);
+}
+
+static ssize_t wq_power_efficient_store(struct kobject *kobj,
+					struct kobj_attribute *attr,
+					const char *buf, size_t count)
+{
+	bool val;
+	int ret;
+
+	ret = kstrtobool(buf, &val);
+	if (ret)
+		return ret;
+
+	WRITE_ONCE(wq_power_efficient, val);
+	return count;
+}
+
 static struct kobj_attribute sashimiplus_touch_boost_attr =
 	__ATTR_RW(touch_boost);
+static struct kobj_attribute sashimiplus_wq_pe_attr =
+	__ATTR_RW(wq_power_efficient);
 
 static struct attribute *sashimiplus_attrs[] = {
 	&sashimiplus_thermal_attr.attr,
 	&sashimiplus_wifi_attr.attr,
 	&sashimiplus_touch_boost_attr.attr,
+	&sashimiplus_wq_pe_attr.attr,
 	NULL,
 };
 
