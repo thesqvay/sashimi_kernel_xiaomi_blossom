@@ -388,10 +388,6 @@ ondemand_readahead(struct address_space *mapping,
 	struct backing_dev_info *bdi = inode_to_bdi(mapping->host);
 	unsigned long max_pages = ra->ra_pages;
 	unsigned long add_pages;
-
-	if (max_pages > 16UL &&
-	    global_zone_page_state(NR_FREE_PAGES) < (totalram_pages() >> 3))
-		max_pages = max(16UL, req_size);
 	pgoff_t prev_offset;
 
 	/*
