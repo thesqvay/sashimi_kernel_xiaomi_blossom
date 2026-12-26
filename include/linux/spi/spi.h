@@ -95,7 +95,7 @@ void spi_statistics_add_transfer_stats(struct spi_statistics *stats,
 	} while (0)
 
 #define SPI_STATISTICS_INCREMENT_FIELD(stats, field)	\
-	SPI_STATISTICS_ADD_TO_FIELD(stats, field, 1)
+	do { (void)(stats); } while (0)
 
 /**
  * struct spi_device - Controller side proxy for an SPI slave device

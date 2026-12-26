@@ -116,6 +116,7 @@ struct mtk_spi {
 	u32 tx_sgl_len, rx_sgl_len;
 	const struct mtk_spi_compatible *dev_comp;
 	struct pm_qos_request spi_qos_request;
+	u32 spi_clk_hz;
 };
 
 static const struct mtk_spi_compatible mtk_common_compat;
@@ -403,11 +404,13 @@ static void mtk_spi_prepare_transfer(struct spi_master *master,
 	u32 cs_setuptime, cs_holdtime, cs_idletime = 0;
 	struct mtk_chip_config *chip_config = spi->controller_data;
 
-	spi_clk_hz = clk_get_rate(mdata->spi_clk);
+	spi_clk_hz = mdata->spi_clk_hz ?: clk_get_rate(mdata->spi_clk);
 	if (xfer->speed_hz < spi_clk_hz / 2)
 		div = DIV_ROUND_UP(spi_clk_hz, xfer->speed_hz);
 	else
 		div = 1;
+
+	sck_time = (div + 1) / 2;
 
 	{
 		static u32 last_logged_speed;
@@ -415,12 +418,10 @@ static void mtk_spi_prepare_transfer(struct spi_master *master,
 			last_logged_speed = xfer->speed_hz;
 			pr_warn("mtk-spi: SPI clock boost: req=%u Hz, parent_spi_clk=%u Hz, div=%u, actual_sck~=%u Hz\n",
 				 xfer->speed_hz, spi_clk_hz, div,
-				 sck_time ? (spi_clk_hz / (2U * sck_time)) : spi_clk_hz);
+				 spi_clk_hz / (2U * sck_time));
 		}
 	}
-
-	sck_time = (div + 1) / 2;
-	cs_time = sck_time * 2;
+	cs_time = max_t(u32, 2U, sck_time);
 
 	if (chip_config->cs_setuptime)
 		cs_setuptime = chip_config->cs_setuptime;
@@ -652,7 +653,7 @@ static int mtk_spi_transfer_one(struct spi_master *master,
 	struct mtk_spi *mdata = spi_master_get_devdata(master);
 
 	spi_debug("xfer->len:%d\n", xfer->len);
-	if (likely(xfer->speed_hz)) {
+	if (likely(xfer->speed_hz) && xfer->len > 32) {
 		us = (unsigned long)div_u64((u64)xfer->len * 8ULL * USEC_PER_SEC,
 					    xfer->speed_hz) + 20000UL;
 		pm_qos_update_request_timeout(&mdata->spi_qos_request, 500, us);
@@ -956,6 +957,7 @@ static int mtk_spi_probe(struct platform_device *pdev)
 		goto err_put_master;
 	}
 
+	mdata->spi_clk_hz = clk_get_rate(mdata->spi_clk);
 	clk_disable_unprepare(mdata->spi_clk);
 	if (!IS_ERR(mdata->spare_clk))
 		clk_disable_unprepare(mdata->spare_clk);
@@ -1028,9 +1030,10 @@ err_put_master:
 
 static int mtk_spi_remove(struct platform_device *pdev)
 {
-	device_remove_file(&pdev->dev, &dev_attr_spi_log);
 	struct spi_master *master = platform_get_drvdata(pdev);
 	struct mtk_spi *mdata = spi_master_get_devdata(master);
+
+	device_remove_file(&pdev->dev, &dev_attr_spi_log);
 
 	pm_qos_remove_request(&mdata->spi_qos_request);
 	pm_runtime_disable(&pdev->dev);

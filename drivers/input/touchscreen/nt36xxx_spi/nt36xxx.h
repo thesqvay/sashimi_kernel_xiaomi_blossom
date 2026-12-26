@@ -147,14 +147,6 @@ typedef struct touchscreen_usb_plugin_data {
 #define TP_VENDOR_HLT	    0x05
 #define TP_VENDOR_XNL	    0x06
 
-/* 2019.12.16 longcheer taocheng add (xiaomi game mode) start */
-#define NVT_REG_MONITOR_MODE                0x7000
-#define NVT_REG_THDIFF                      0x7100
-#define NVT_REG_SENSIVITY                   0x7200
-#define NVT_REG_EDGE_FILTER_LEVEL           0xBA00
-#define NVT_REG_EDGE_FILTER_ORIENTATION     0xBC00
-/* 2019.12.16 longcheer taocheng add (xiaomi game mode) end */
-
 struct nvt_ts_data {
 	struct spi_device *client;
 	struct input_dev *input_dev;
@@ -254,13 +246,13 @@ extern struct nvt_ts_data *ts;
 //---extern functions---
 int32_t CTP_SPI_READ(struct spi_device *client, uint8_t *buf, uint16_t len);
 int32_t CTP_SPI_WRITE(struct spi_device *client, uint8_t *buf, uint32_t len);
-void nvt_bootloader_reset(void);
+int32_t nvt_bootloader_reset(void);
 void nvt_eng_reset(void);
 void nvt_sw_reset(void);
 void nvt_sw_reset_idle(void);
-void nvt_boot_ready(void);
-void nvt_bld_crc_enable(void);
-void nvt_fw_crc_enable(void);
+int32_t nvt_boot_ready(void);
+int32_t nvt_bld_crc_enable(void);
+int32_t nvt_fw_crc_enable(void);
 int32_t nvt_update_firmware(char *firmware_name);
 int32_t nvt_update_firmware_fast(char *firmware_name);
 int32_t nvt_check_fw_reset_state(RST_COMPLETE_STATE check_reset_state);

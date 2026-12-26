@@ -632,8 +632,9 @@ static int32_t nvt_check_fw_checksum(void)
 
 	memset(fwbuf, 0, (len+1));
 
-	//---set xdata index to checksum---
-	nvt_set_page(ts->mmap->R_ILM_CHECKSUM_ADDR);
+	ret = nvt_set_page(ts->mmap->R_ILM_CHECKSUM_ADDR);
+	if (ret < 0)
+		return ret;
 
 	/* read checksum */
 	fwbuf[0] = (ts->mmap->R_ILM_CHECKSUM_ADDR) & 0x7F;
@@ -673,40 +674,43 @@ This function will set hw crc reg before enable crc function.
 return:
 	n.a.
 *******************************************************/
-static void nvt_set_bld_crc_bank(uint32_t DES_ADDR, uint32_t SRAM_ADDR,
+static int32_t nvt_set_bld_crc_bank(uint32_t DES_ADDR, uint32_t SRAM_ADDR,
 		uint32_t LENGTH_ADDR, uint32_t size,
 		uint32_t G_CHECKSUM_ADDR, uint32_t crc)
 {
-	/* write destination address */
-	nvt_set_page(DES_ADDR);
+	int32_t ret;
+
+	ret = nvt_set_page(DES_ADDR);
+	if (ret < 0)
+		return ret;
+
 	fwbuf[0] = DES_ADDR & 0x7F;
-	fwbuf[1] = (SRAM_ADDR) & 0xFF;
+	fwbuf[1] = SRAM_ADDR & 0xFF;
 	fwbuf[2] = (SRAM_ADDR >> 8) & 0xFF;
 	fwbuf[3] = (SRAM_ADDR >> 16) & 0xFF;
-	CTP_SPI_WRITE(ts->client, fwbuf, 4);
+	ret = CTP_SPI_WRITE(ts->client, fwbuf, 4);
+	if (ret < 0)
+		return ret;
 
-	/* write length */
-	//nvt_set_page(LENGTH_ADDR);
 	fwbuf[0] = LENGTH_ADDR & 0x7F;
-	fwbuf[1] = (size) & 0xFF;
+	fwbuf[1] = size & 0xFF;
 	fwbuf[2] = (size >> 8) & 0xFF;
 	fwbuf[3] = (size >> 16) & 0x01;
-	if (ts->hw_crc == 1) {
-		CTP_SPI_WRITE(ts->client, fwbuf, 3);
-	} else if (ts->hw_crc > 1) {
-		CTP_SPI_WRITE(ts->client, fwbuf, 4);
-	}
+	if (ts->hw_crc == 1)
+		ret = CTP_SPI_WRITE(ts->client, fwbuf, 3);
+	else if (ts->hw_crc > 1)
+		ret = CTP_SPI_WRITE(ts->client, fwbuf, 4);
+	else
+		return -EINVAL;
+	if (ret < 0)
+		return ret;
 
-	/* write golden dlm checksum */
-	//nvt_set_page(G_CHECKSUM_ADDR);
 	fwbuf[0] = G_CHECKSUM_ADDR & 0x7F;
-	fwbuf[1] = (crc) & 0xFF;
+	fwbuf[1] = crc & 0xFF;
 	fwbuf[2] = (crc >> 8) & 0xFF;
 	fwbuf[3] = (crc >> 16) & 0xFF;
 	fwbuf[4] = (crc >> 24) & 0xFF;
-	CTP_SPI_WRITE(ts->client, fwbuf, 5);
-
-	return;
+	return CTP_SPI_WRITE(ts->client, fwbuf, 5);
 }
 
 /*******************************************************
@@ -717,19 +721,19 @@ This function will set ILM and DLM crc information to register.
 return:
 	n.a.
 *******************************************************/
-static void nvt_set_bld_hw_crc(void)
+static int32_t nvt_set_bld_hw_crc(void)
 {
-	/* [0] ILM */
-	/* write register bank */
-	nvt_set_bld_crc_bank(ts->mmap->ILM_DES_ADDR, bin_map[0].SRAM_addr,
-			ts->mmap->ILM_LENGTH_ADDR, bin_map[0].size,
-			ts->mmap->G_ILM_CHECKSUM_ADDR, bin_map[0].crc);
+	int32_t ret;
 
-	/* [1] DLM */
-	/* write register bank */
-	nvt_set_bld_crc_bank(ts->mmap->DLM_DES_ADDR, bin_map[1].SRAM_addr,
-			ts->mmap->DLM_LENGTH_ADDR, bin_map[1].size,
-			ts->mmap->G_DLM_CHECKSUM_ADDR, bin_map[1].crc);
+	ret = nvt_set_bld_crc_bank(ts->mmap->ILM_DES_ADDR, bin_map[0].SRAM_addr,
+			  ts->mmap->ILM_LENGTH_ADDR, bin_map[0].size,
+			  ts->mmap->G_ILM_CHECKSUM_ADDR, bin_map[0].crc);
+	if (ret < 0)
+		return ret;
+
+	return nvt_set_bld_crc_bank(ts->mmap->DLM_DES_ADDR, bin_map[1].SRAM_addr,
+			    ts->mmap->DLM_LENGTH_ADDR, bin_map[1].size,
+			    ts->mmap->G_DLM_CHECKSUM_ADDR, bin_map[1].crc);
 }
 
 /*******************************************************
@@ -794,7 +798,9 @@ static int32_t nvt_download_firmware_hw_crc(void)
 
 		/* bootloader reset to reset MCU */
 		if (log_fw) ts_step = ktime_get();
-		nvt_bootloader_reset();
+		ret = nvt_bootloader_reset();
+		if (ret < 0)
+			goto fail;
 
 		if (log_fw) rst_us = ktime_us_delta(ktime_get(), ts_step);
 		/* Start to write firmware process at boosted SPI clock */
@@ -817,18 +823,26 @@ static int32_t nvt_download_firmware_hw_crc(void)
 
 		/* set ilm & dlm reg bank */
 		if (log_fw) ts_step = ktime_get();
-nvt_set_bld_hw_crc();
+		ret = nvt_set_bld_hw_crc();
+		if (ret < 0)
+			goto fail;
 
 		/* enable hw bld crc function */
-		nvt_bld_crc_enable();
+		ret = nvt_bld_crc_enable();
+		if (ret < 0)
+			goto fail;
 
 		/* clear fw reset status & enable fw crc check */
-		nvt_fw_crc_enable();
+		ret = nvt_fw_crc_enable();
+		if (ret < 0)
+			goto fail;
 
 		if (log_fw) crc_us = ktime_us_delta(ktime_get(), ts_step);
 		/* Set Boot Ready Bit */
 		if (log_fw) ts_step = ktime_get();
-		nvt_boot_ready();
+		ret = nvt_boot_ready();
+		if (ret < 0)
+			goto fail;
 
 		if (log_fw) boot_us = ktime_us_delta(ktime_get(), ts_step);
 		if (log_fw) ts_step = ktime_get();
@@ -917,9 +931,13 @@ static int32_t nvt_download_firmware(void)
 			}
 		}
 
-		nvt_bootloader_reset();
+		ret = nvt_bootloader_reset();
+		if (ret < 0)
+			goto fail;
 
-		nvt_write_addr(ts->mmap->EVENT_BUF_ADDR | EVENT_MAP_RESET_COMPLETE, 0x00);
+		ret = nvt_write_addr(ts->mmap->EVENT_BUF_ADDR | EVENT_MAP_RESET_COMPLETE, 0x00);
+		if (ret < 0)
+			goto fail;
 
 		ret = nvt_write_firmware(fw_entry->data, fw_entry->size, xfer_speed_hz);
 
@@ -937,7 +955,9 @@ static int32_t nvt_download_firmware(void)
 #endif
 
 		/* Set Boot Ready Bit */
-		nvt_boot_ready();
+		ret = nvt_boot_ready();
+		if (ret < 0)
+			goto fail;
 
 		ret = nvt_check_fw_reset_state(RESET_STATE_INIT);
 		if (ret) {

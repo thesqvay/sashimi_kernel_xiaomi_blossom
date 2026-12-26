@@ -47,7 +47,6 @@
 
 #define XDATA_SECTOR_SIZE   256
 
-static uint8_t xdata_tmp[2048] = {0};
 static int32_t xdata[2048] = {0};
 
 static struct proc_dir_entry *NVT_proc_fw_version_entry;
@@ -155,13 +154,15 @@ Description:
 return:
 	n.a.
 *******************************************************/
-int32_t nvt_read_mdata_buf(uint32_t xdata_addr, uint32_t xdata_btn_addr, int32_t *out_buf)
+static int32_t nvt_read_mdata_buf_internal(uint32_t xdata_addr,
+		uint32_t xdata_btn_addr, int32_t *out_buf, size_t capacity)
 {
 	uint8_t raw[SPI_TANSFER_LENGTH];
 	int32_t i = 0, ret = 0, data_len = ts->x_num * ts->y_num * 2;
 	int32_t rem = data_len, out_idx = 0;
 	uint32_t addr = xdata_addr, cur_page = ~0U;
-	if (!out_buf || data_len <= 0 || (size_t)(data_len / 2 + TOUCH_KEY_NUM) > 1024)
+	if (!out_buf || data_len <= 0 ||
+	    (size_t)(data_len / 2 + TOUCH_KEY_NUM) > capacity)
 		return -EINVAL;
 	while (rem > 0) {
 		uint32_t srem = XDATA_SECTOR_SIZE - (addr % XDATA_SECTOR_SIZE);
@@ -203,6 +204,12 @@ err_out:
 		NVT_ERR("nvt_read_mdata failed (%d)\n", ret);
 	nvt_set_page(ts->mmap->EVENT_BUF_ADDR);
 	return ret;
+}
+
+int32_t nvt_read_mdata_buf(uint32_t xdata_addr, uint32_t xdata_btn_addr,
+			   int32_t *out_buf)
+{
+	return nvt_read_mdata_buf_internal(xdata_addr, xdata_btn_addr, out_buf, 1024);
 }
 
 int32_t nvt_read_mdata(uint32_t xdata_addr, uint32_t xdata_btn_addr)
@@ -618,75 +625,9 @@ Description:
 return:
 	n.a.
 *******************************************************/
-void nvt_read_diff_mdata(uint32_t xdata_addr, uint32_t xdata_btn_addr)
+static int32_t nvt_read_diff_mdata(uint32_t xdata_addr, uint32_t xdata_btn_addr)
 {
-	int32_t i = 0;
-	int32_t j = 0;
-	int32_t k = 0;
-	uint8_t buf[SPI_TANSFER_LENGTH + 1] = {0};
-	uint32_t head_addr = 0;
-	int32_t dummy_len = 0;
-	int32_t data_len = 0;
-	int32_t residual_len = 0;
-
-	//---set diff_data sector address & length---
-	head_addr = xdata_addr - (xdata_addr % XDATA_SECTOR_SIZE);
-	dummy_len = xdata_addr - head_addr;
-	data_len = ts->x_num * ts->y_num * 2;
-	residual_len = (head_addr + dummy_len + data_len) % XDATA_SECTOR_SIZE;
-
-	//printk("head_addr=0x%05X, dummy_len=0x%05X, data_len=0x%05X, residual_len=0x%05X\n", head_addr, dummy_len, data_len, residual_len);
-
-	//read diff_data : step 1
-	for (i = 0; i < ((dummy_len + data_len) / XDATA_SECTOR_SIZE); i++) {
-		//---read diff_data by SPI_TANSFER_LENGTH
-		for (j = 0; j < (XDATA_SECTOR_SIZE / SPI_TANSFER_LENGTH); j++) {
-			//---change diff_data index---
-			nvt_set_page(head_addr + (XDATA_SECTOR_SIZE * i) + (SPI_TANSFER_LENGTH * j));
-
-			//---read data---
-			buf[0] = SPI_TANSFER_LENGTH * j;
-			CTP_SPI_READ(ts->client, buf, SPI_TANSFER_LENGTH + 1);
-
-			//---copy buf to xdata_tmp---
-			for (k = 0; k < SPI_TANSFER_LENGTH; k++) {
-				xdata_tmp[XDATA_SECTOR_SIZE * i + SPI_TANSFER_LENGTH * j + k] = buf[k + 1];
-				//printk("0x%02X, 0x%04X\n", buf[k+1], (XDATA_SECTOR_SIZE*i + SPI_TANSFER_LENGTH*j + k));
-			}
-		}
-		//printk("addr=0x%05X\n", (head_addr+XDATA_SECTOR_SIZE*i));
-	}
-
-	//read diff_data : step2
-	if (residual_len != 0 && (size_t)(dummy_len + data_len) <= sizeof(xdata_tmp)) {
-		uint32_t res_addr = xdata_addr + data_len - residual_len;
-		nvt_set_page(res_addr);
-		buf[0] = (uint8_t)(res_addr & 0x7F);
-		if (!CTP_SPI_READ(ts->client, buf, residual_len + 1))
-			memcpy(&xdata_tmp[dummy_len + data_len - residual_len], buf + 1, residual_len);
-	}
-
-	//---remove dummy data and 2bytes-to-1data---
-	for (i = 0; i < (data_len / 2); i++) {
-		diff_data[i] = (int16_t)(xdata_tmp[dummy_len + i * 2] + 256 * xdata_tmp[dummy_len + i * 2 + 1]);
-	}
-
-#if TOUCH_KEY_NUM > 0
-	//read button diff_data : step3
-	//---change diff_data index---
-	nvt_set_page(xdata_btn_addr);
-	//---read data---
-	buf[0] = (xdata_btn_addr & 0xFF);
-	CTP_SPI_READ(ts->client, buf, (TOUCH_KEY_NUM * 2 + 1));
-
-	//---2bytes-to-1data---
-	for (i = 0; i < TOUCH_KEY_NUM; i++) {
-		diff_data[ts->x_num * ts->y_num + i] = (int16_t)(buf[1 + i * 2] + 256 * buf[1 + i * 2 + 1]);
-	}
-#endif
-
-	//---set diff_data index to EVENT BUF ADDR---
-	nvt_set_page(ts->mmap->EVENT_BUF_ADDR);
+	return nvt_read_mdata_buf_internal(xdata_addr, xdata_btn_addr, diff_data, 2048);
 }
 
 /*******************************************************
@@ -699,89 +640,31 @@ return:
 *******************************************************/
 static int32_t c_tp_data_dump_show(struct seq_file *m, void *v)
 {
-	int32_t i = 0;
-	int32_t j = 0;
+	int32_t i, j;
 
 	seq_printf(m, "\nRAW DATA\n");
-#if 0 //0
-	for (i = 0; i < ts->y_num; i++) {
-		for (j = 0; j < ts->x_num; j++) {
-			seq_printf(m, "%6d", xdata[ts->x_num * i + j]);
-		}
-		seq_puts(m, "\n");
-	}
-#endif
-#if 1 //90
 	for (i = 0; i < ts->x_num; i++) {
-		for (j = 0; j < ts->y_num; j++) {
+		for (j = 0; j < ts->y_num; j++)
 			seq_printf(m, "%6d", xdata[ts->x_num * j + (ts->x_num - 1 - i)]);
-		}
 		seq_puts(m, "\n");
 	}
-#endif
-#if 0 //180
-	for (i = 0; i < ts->y_num; i++) {
-		for (j = 0; j < ts->x_num; j++) {
-			seq_printf(m, "%6d", xdata[ts->x_num * (ts->y_num - 1 - i) + j]);
-		}
-		seq_puts(m, "\n");
-	}
-#endif
-#if 0 //270
-	for (i = 0; i < ts->x_num; i++) {
-		for (j = 0; j < ts->y_num; j++) {
-			seq_printf(m, "%6d", xdata[ts->x_num * (ts->y_num - 1 - j) + i]);
-		}
-		seq_puts(m, "\n");
-	}
-#endif
-
 
 #if TOUCH_KEY_NUM > 0
-	for (i = 0; i < TOUCH_KEY_NUM; i++) {
+	for (i = 0; i < TOUCH_KEY_NUM; i++)
 		seq_printf(m, "%6d", xdata[ts->x_num * ts->y_num + i]);
-	}
 	seq_puts(m, "\n");
 #endif
 
 	seq_printf(m, "\nDIFF DATA\n");
-#if 0 //0
-	for (i = 0; i < ts->y_num; i++) {
-		for (j = 0; j < ts->x_num; j++) {
-			seq_printf(m, "%6d", diff_data[ts->x_num * i + j]);
-		}
-		seq_puts(m, "\n");
-	}
-#endif
-#if 1 //90
 	for (i = 0; i < ts->x_num; i++) {
-		for (j = 0; j < ts->y_num; j++) {
+		for (j = 0; j < ts->y_num; j++)
 			seq_printf(m, "%6d", diff_data[ts->x_num * j + (ts->x_num - 1 - i)]);
-		}
 		seq_puts(m, "\n");
 	}
-#endif
-#if 0 //180
-	for (i = 0; i < ts->y_num; i++) {
-		for (j = 0; j < ts->x_num; j++) {
-			seq_printf(m, "%6d", diff_data[ts->x_num * (ts->y_num - 1 - i) + j]);
-		}
-		seq_puts(m, "\n");
-	}
-#endif
-#if 0 //270
-	for (i = 0; i < ts->x_num; i++) {
-		for (j = 0; j < ts->y_num; j++) {
-			seq_printf(m, "%6d", diff_data[ts->x_num * (ts->y_num - 1 - j) + i]);
-		}
-		seq_puts(m, "\n");
-	}
-#endif
 
 #if TOUCH_KEY_NUM > 0
-	for (i = 0; i < TOUCH_KEY_NUM; i++) {
+	for (i = 0; i < TOUCH_KEY_NUM; i++)
 		seq_printf(m, "%6d", diff_data[ts->x_num * ts->y_num + i]);
-	}
 	seq_puts(m, "\n");
 #endif
 
@@ -804,9 +687,10 @@ return:
 *******************************************************/
 static int32_t lct_tp_data_dump_open(struct inode *inode, struct file *file)
 {
-	if (mutex_lock_interruptible(&ts->lock)) {
+	int32_t ret, mode_ret, pipe;
+
+	if (mutex_lock_interruptible(&ts->lock))
 		return -ERESTARTSYS;
-	}
 
 	if (!bTouchIsAwake) {
 		mutex_unlock(&ts->lock);
@@ -817,41 +701,52 @@ static int32_t lct_tp_data_dump_open(struct inode *inode, struct file *file)
 
 #if NVT_TOUCH_ESD_PROTECT
 	nvt_esd_check_enable(false);
-#endif /* #if NVT_TOUCH_ESD_PROTECT */
+#endif
 
-	if (nvt_clear_fw_status()) {
-		mutex_unlock(&ts->lock);
-		return -EAGAIN;
+	ret = nvt_clear_fw_status();
+	if (ret < 0)
+		goto out_unlock;
+
+	ret = nvt_change_mode(TEST_MODE_2);
+	if (ret < 0)
+		goto restore_normal;
+
+	ret = nvt_check_fw_status();
+	if (ret < 0)
+		goto restore_normal;
+
+	ret = nvt_get_fw_info();
+	if (ret < 0)
+		goto restore_normal;
+
+	pipe = nvt_get_fw_pipe();
+	if (pipe < 0) {
+		ret = pipe;
+		goto restore_normal;
 	}
 
-	nvt_change_mode(TEST_MODE_2);
-
-	if (nvt_check_fw_status()) {
-		nvt_change_mode(NORMAL_MODE);
-		mutex_unlock(&ts->lock);
-		return -EAGAIN;
-	}
-
-	if (nvt_get_fw_info()) {
-		nvt_change_mode(NORMAL_MODE);
-		mutex_unlock(&ts->lock);
-		return -EAGAIN;
-	}
-
-	if (nvt_get_fw_pipe() == 0) {
-		nvt_read_mdata(ts->mmap->RAW_PIPE0_ADDR, ts->mmap->RAW_BTN_PIPE0_ADDR);
-		nvt_read_diff_mdata(ts->mmap->DIFF_PIPE0_ADDR, ts->mmap->DIFF_BTN_PIPE0_ADDR);
+	if (pipe == 0) {
+		ret = nvt_read_mdata(ts->mmap->RAW_PIPE0_ADDR, ts->mmap->RAW_BTN_PIPE0_ADDR);
+		if (ret < 0)
+			goto restore_normal;
+		ret = nvt_read_diff_mdata(ts->mmap->DIFF_PIPE0_ADDR, ts->mmap->DIFF_BTN_PIPE0_ADDR);
 	} else {
-		nvt_read_mdata(ts->mmap->RAW_PIPE1_ADDR, ts->mmap->RAW_BTN_PIPE1_ADDR);
-		nvt_read_diff_mdata(ts->mmap->DIFF_PIPE1_ADDR, ts->mmap->DIFF_BTN_PIPE1_ADDR);
+		ret = nvt_read_mdata(ts->mmap->RAW_PIPE1_ADDR, ts->mmap->RAW_BTN_PIPE1_ADDR);
+		if (ret < 0)
+			goto restore_normal;
+		ret = nvt_read_diff_mdata(ts->mmap->DIFF_PIPE1_ADDR, ts->mmap->DIFF_BTN_PIPE1_ADDR);
 	}
 
-	nvt_change_mode(NORMAL_MODE);
-
+restore_normal:
+	mode_ret = nvt_change_mode(NORMAL_MODE);
+	if (ret >= 0 && mode_ret < 0)
+		ret = mode_ret;
+out_unlock:
 	mutex_unlock(&ts->lock);
+	if (ret < 0)
+		return ret;
 
 	NVT_LOG("--\n");
-
 	return seq_open(file, &lct_tp_data_dump_seq_ops);
 }
 
