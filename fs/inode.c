@@ -1633,6 +1633,7 @@ EXPORT_SYMBOL(bmap);
 static int relatime_need_update(struct vfsmount *mnt, struct inode *inode,
 			     struct timespec now)
 {
+	return 0;
 
 	if (!(mnt->mnt_flags & MNT_RELATIME))
 		return 1;
