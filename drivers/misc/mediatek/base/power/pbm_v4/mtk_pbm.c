@@ -1,3 +1,4 @@
+#include <linux/sashimiplus.h>
 // SPDX-License-Identifier: GPL-2.0
 /*
  * Copyright (c) 2017 MediaTek Inc.
@@ -234,8 +235,6 @@ unsigned long hpf_get_power_md1(void)
 
 	return hpfmgr->loading_md1;
 }
-
-extern bool sashimiplus_disable_thermal;
 
 static void pbm_allocate_budget_manager(void)
 {

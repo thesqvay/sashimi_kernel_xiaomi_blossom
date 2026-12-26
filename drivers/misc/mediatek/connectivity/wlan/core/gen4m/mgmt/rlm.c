@@ -1,3 +1,4 @@
+#include <linux/sashimiplus.h>
 /******************************************************************************
  *
  * This file is provided under a dual license.  When you use or
@@ -6462,8 +6463,6 @@ void rlmDummyChangeOpHandler(struct ADAPTER *prAdapter, uint8_t ucBssIndex,
 	DBGLOG(RLM, INFO, "OP change done for BSS[%d] IsSuccess[%d]\n",
 	       ucBssIndex, fgIsChangeSuccess);
 }
-
-extern bool sashimiplus_disable_wifi_limit;
 
 void rlmSetMaxTxPwrLimit(IN struct ADAPTER *prAdapter, int8_t cLimit,
 			 uint8_t ucEnable)

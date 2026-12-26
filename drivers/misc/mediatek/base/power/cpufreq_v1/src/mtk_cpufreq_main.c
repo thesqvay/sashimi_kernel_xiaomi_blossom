@@ -1,3 +1,4 @@
+#include <linux/sashimiplus.h>
 // SPDX-License-Identifier: GPL-2.0
 /*
  * Copyright (C) 2020 MediaTek Inc.
@@ -208,7 +209,6 @@ static unsigned int _calc_new_cci_opp_idx(struct mt_cpu_dvfs *p,
 	new_cci_opp_idx =
 	_search_available_freq_idx_under_v(p_cci, *target_cci_volt);
 
-	extern bool sashimiplus_touch_boost;
 	if (READ_ONCE(sashimiplus_touch_boost) && new_cci_opp_idx > 0 && new_cci_opp_idx < 12) {
 		new_cci_opp_idx--;
 		*target_cci_volt = MAX(*target_cci_volt,

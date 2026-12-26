@@ -1,3 +1,4 @@
+#include <linux/sashimiplus.h>
 // SPDX-License-Identifier: GPL-2.0
 /*
  * Copyright (c) 2019 MediaTek Inc.
@@ -263,8 +264,6 @@ static const struct file_operations fop = {
 	.llseek = seq_lseek,
 	.release = single_release,
 };
-extern bool sashimiplus_touch_boost;
-
 void sashimiplus_apply_touch_boost(bool enable)
 {
 	int i;

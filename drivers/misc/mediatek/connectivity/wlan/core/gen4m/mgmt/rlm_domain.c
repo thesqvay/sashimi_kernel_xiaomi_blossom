@@ -1,3 +1,4 @@
+#include <linux/sashimiplus.h>
 /******************************************************************************
  *
  * This file is provided under a dual license.  When you use or
@@ -3578,8 +3579,6 @@ error:
 	if (prTxBfBackoffCmd)
 		cnmMemFree(prAdapter, prTxBfBackoffCmd);
 }
-
-extern bool sashimiplus_disable_wifi_limit;
 
 void rlmDomainSendPwrLimitCmd_V2(struct ADAPTER *prAdapter)
 {

@@ -1,3 +1,4 @@
+#include <linux/sashimiplus.h>
 // SPDX-License-Identifier: GPL-2.0
 /*
  * Copyright (c) 2020 MediaTek Inc.
@@ -25,8 +26,6 @@ static struct ppm_policy_data pwrthro_policy = {
 	.status_change_cb	= ppm_pwrthro_status_change_cb,
 };
 
-
-extern bool sashimiplus_disable_thermal;
 
 static void ppm_pwrthro_update_limit_cb(void)
 {
