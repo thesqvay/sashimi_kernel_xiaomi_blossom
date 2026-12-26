@@ -113,7 +113,7 @@ static ssize_t wq_power_efficient_store(struct kobject *kobj,
 	if (ret)
 		return ret;
 
-	WRITE_ONCE(wq_power_efficient, val);
+	WRITE_ONCE(wq_power_efficient, val ? 1 : 0);
 	return count;
 }
 

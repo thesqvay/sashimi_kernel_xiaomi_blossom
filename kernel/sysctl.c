@@ -440,9 +440,11 @@ static struct ctl_table kern_table[] = {
 	{
 		.procname	= "wq_power_efficient",
 		.data		= &wq_power_efficient,
-		.maxlen		= sizeof(bool),
+		.maxlen		= sizeof(int),
 		.mode		= 0644,
-		.proc_handler	= proc_dobool,
+		.proc_handler	= proc_dointvec_minmax,
+		.extra1		= SYSCTL_ZERO,
+		.extra2		= SYSCTL_ONE,
 	},
 	{
 		.procname	= "sched_migration_cost_ns",

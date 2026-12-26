@@ -7,7 +7,7 @@
 extern bool sashimiplus_disable_thermal;
 extern bool sashimiplus_disable_wifi_limit;
 extern bool sashimiplus_touch_boost;
-extern bool wq_power_efficient;
+extern int wq_power_efficient;
 
 void sashimiplus_apply_touch_boost(bool enable);
 
