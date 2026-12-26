@@ -1804,6 +1804,54 @@ static ssize_t touch_stats_store(struct kobject *kobj, struct kobj_attribute *at
 	return count;
 }
 
+static ssize_t test_host_cmd_store(struct kobject *kobj,
+				   struct kobj_attribute *attr,
+				   const char *buf, size_t count)
+{
+	u8 cmd = 0;
+	uint8_t spi_buf[4] = {0};
+	int32_t ret, i;
+	ktime_t t0;
+
+	if (kstrtou8(buf, 0, &cmd) || !cmd)
+		return -EINVAL;
+	if (!ts || !bTouchIsAwake || atomic_read(&nvt_fb_is_blanked))
+		return -EBUSY;
+
+	mutex_lock(&ts->lock);
+	t0 = ktime_get();
+	ret = nvt_set_page(ts->mmap->EVENT_BUF_ADDR | EVENT_MAP_HOST_CMD);
+	if (ret < 0) {
+		mutex_unlock(&ts->lock);
+		return ret;
+	}
+
+	spi_buf[0] = EVENT_MAP_HOST_CMD;
+	spi_buf[1] = cmd;
+	spi_buf[2] = 0x00;
+	ret = CTP_SPI_WRITE(ts->client, spi_buf, 3);
+	if (ret < 0) {
+		mutex_unlock(&ts->lock);
+		return ret;
+	}
+
+	for (i = 0; i < 50; i++) {
+		usleep_range(1000, 1200);
+		spi_buf[0] = EVENT_MAP_HOST_CMD;
+		spi_buf[1] = 0xFF;
+		ret = CTP_SPI_READ(ts->client, spi_buf, 2);
+		if (ret == 0 && spi_buf[1] == 0x00)
+			break;
+	}
+	NVT_LOG("test_host_cmd: cmd=0x%02X status=0x%02X took=%lldus (polls=%d)\n",
+		cmd, spi_buf[1], (long long)ktime_us_delta(ktime_get(), t0), i + 1);
+	mutex_unlock(&ts->lock);
+	return count;
+}
+
+static struct kobj_attribute nvt_attr_test_host_cmd =
+	__ATTR(test_host_cmd, 0200, NULL, test_host_cmd_store);
+
 static struct kobj_attribute nvt_attr_touch_stats =
 	__ATTR(touch_stats, 0644, touch_stats_show, touch_stats_store);
 NVT_UINT_ATTR(expected_frame_period_us, expected_frame_period_us, 0U, 100000U);
@@ -1908,6 +1956,7 @@ static struct attribute *nvt_dm_attrs[] = {
 	&nvt_attr_peak_min_cells.attr,
 	&nvt_attr_peak_confirm_count.attr,
 	&nvt_attr_touch_stats.attr,
+	&nvt_attr_test_host_cmd.attr,
 	&nvt_attr_expected_frame_period_us.attr,
 	&nvt_attr_drift_log.attr,
 	NULL,
