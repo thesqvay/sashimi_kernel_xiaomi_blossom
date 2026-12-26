@@ -1804,14 +1804,23 @@ static ssize_t touch_stats_store(struct kobject *kobj, struct kobj_attribute *at
 	return count;
 }
 
+static char nvt_host_cmd_res[256] = "none\n";
+
+static ssize_t test_host_cmd_show(struct kobject *kobj,
+				  struct kobj_attribute *attr, char *buf)
+{
+	return scnprintf(buf, PAGE_SIZE, "%s", nvt_host_cmd_res);
+}
+
 static ssize_t test_host_cmd_store(struct kobject *kobj,
 				   struct kobj_attribute *attr,
 				   const char *buf, size_t count)
 {
 	u8 cmd = 0;
-	uint8_t spi_buf[4] = {0};
+	uint8_t spi_buf[8] = {0};
 	int32_t ret, i;
 	ktime_t t0;
+	s64 took_us;
 
 	if (kstrtou8(buf, 0, &cmd) || !cmd)
 		return -EINVAL;
@@ -1835,22 +1844,48 @@ static ssize_t test_host_cmd_store(struct kobject *kobj,
 		return ret;
 	}
 
-	for (i = 0; i < 50; i++) {
+	for (i = 0; i < 60; i++) {
 		usleep_range(1000, 1200);
 		spi_buf[0] = EVENT_MAP_HOST_CMD;
 		spi_buf[1] = 0xFF;
-		ret = CTP_SPI_READ(ts->client, spi_buf, 2);
+		spi_buf[2] = 0xFF;
+		spi_buf[3] = 0xFF;
+		ret = CTP_SPI_READ(ts->client, spi_buf, 4);
 		if (ret == 0 && spi_buf[1] == 0x00)
 			break;
 	}
-	NVT_LOG("test_host_cmd: cmd=0x%02X status=0x%02X took=%lldus (polls=%d)\n",
-		cmd, spi_buf[1], (long long)ktime_us_delta(ktime_get(), t0), i + 1);
+	took_us = ktime_us_delta(ktime_get(), t0);
+
+	{
+		uint8_t st[4] = { EVENT_MAP_HANDSHAKING_or_SUB_CMD_BYTE, 0xFF, 0xFF, 0xFF };
+		uint8_t rc[2] = { EVENT_MAP_RESET_COMPLETE, 0xFF };
+		struct nvt_diff_timing tm = {0};
+		int diff_ret, total = ts->x_num * ts->y_num, k;
+		int64_t sum = 0;
+		int32_t avg_after = 0;
+
+		CTP_SPI_READ(ts->client, st, 4);
+		CTP_SPI_READ(ts->client, rc, 2);
+		mutex_unlock(&ts->lock);
+
+		mutex_lock(&ts->lock);
+		diff_ret = nvt_read_diff_frame_locked(&tm, false);
+		if (diff_ret == 0 && total > 0) {
+			for (k = 0; k < total; k++)
+				sum += nvt_diff_buf[k];
+			avg_after = (int32_t)div_s64(sum, total);
+		}
+		scnprintf(nvt_host_cmd_res, sizeof(nvt_host_cmd_res),
+			 "cmd=0x%02X host_cmd=0x%02X sub=0x%02X rst=0x%02X took=%lldus diff_ret=%d diff_avg=%d\n",
+			 cmd, spi_buf[1], st[1], rc[1], (long long)took_us, diff_ret, avg_after);
+	}
+	NVT_LOG("test_host_cmd: %s", nvt_host_cmd_res);
 	mutex_unlock(&ts->lock);
 	return count;
 }
 
 static struct kobj_attribute nvt_attr_test_host_cmd =
-	__ATTR(test_host_cmd, 0200, NULL, test_host_cmd_store);
+	__ATTR_RW(test_host_cmd);
 
 static struct kobj_attribute nvt_attr_touch_stats =
 	__ATTR(touch_stats, 0644, touch_stats_show, touch_stats_store);
@@ -2380,12 +2415,16 @@ static int nvt_analyze_diff_frame(const struct nvt_diff_timing *tm, bool log_sum
 			(long long)tm->page_us, (long long)tm->cmd_us, (long long)tm->adc_us,
 			tm->adc_n, (long long)tm->adc_spi_us, (long long)tm->adc_wait_us,
 			(long long)tm->spi_rd_us, (long long)tm->out_us, (long long)dec_real_us, (long long)irq_on_us);
-		nvt_drift_log_append("diff_check [DRIFT] [|] stats: avg=%d min=%d max=%d high=%d/%d low=%d/%d pk=%d pipe=%u [|] took=%lldus | irq_off=%lld lk=%lld page=%lld cmd=%lld adc=%lld(n=%d,spi=%lld,wait=%lld) rd=%lld out=%lld dec=%lld irq_on=%lld\n",
-				avg_val, min_val, max_val, pos_cnt, total, neg_cnt, total, peak_cnt, tm->pipe,
-				(long long)took_us, (long long)irq_off_us, (long long)tm->lock_wait_us,
-			(long long)tm->page_us, (long long)tm->cmd_us, (long long)tm->adc_us,
-			tm->adc_n, (long long)tm->adc_spi_us, (long long)tm->adc_wait_us,
-			(long long)tm->spi_rd_us, (long long)tm->out_us, (long long)dec_real_us, (long long)irq_on_us);
+		if (log_sum)
+			nvt_drift_log_append("diff_check [DRIFT] [|] stats: avg=%d min=%d max=%d high=%d/%d low=%d/%d pk=%d pipe=%u [|] took=%lldus | irq_off=%lld lk=%lld page=%lld cmd=%lld adc=%lld(n=%d,spi=%lld,wait=%lld) rd=%lld out=%lld dec=%lld irq_on=%lld\n",
+					avg_val, min_val, max_val, pos_cnt, total, neg_cnt, total, peak_cnt, tm->pipe,
+					(long long)took_us, (long long)irq_off_us, (long long)tm->lock_wait_us,
+					(long long)tm->page_us, (long long)tm->cmd_us, (long long)tm->adc_us,
+					tm->adc_n, (long long)tm->adc_spi_us, (long long)tm->adc_wait_us,
+					(long long)tm->spi_rd_us, (long long)tm->out_us, (long long)dec_real_us, (long long)irq_on_us);
+		else
+			nvt_drift_log_append("diff_check [DRIFT]: avg=%d min=%d max=%d high=%d/%d low=%d/%d pk=%d pipe=%u\n",
+					avg_val, min_val, max_val, pos_cnt, total, neg_cnt, total, peak_cnt, tm->pipe);
 		return 1;
 	}
 	if (pk_hi > 0 && peak_cnt >= (int)pk_cells) {
@@ -2399,12 +2438,16 @@ static int nvt_analyze_diff_frame(const struct nvt_diff_timing *tm, bool log_sum
 			(long long)tm->page_us, (long long)tm->cmd_us, (long long)tm->adc_us,
 			tm->adc_n, (long long)tm->adc_spi_us, (long long)tm->adc_wait_us,
 			(long long)tm->spi_rd_us, (long long)tm->out_us, (long long)dec_real_us, (long long)irq_on_us);
-			nvt_drift_log_append("diff_check [PEAK] [|] stats: avg=%d min=%d max=%d high=%d/%d low=%d/%d pk=%d/%u pipe=%u [|] took=%lldus | irq_off=%lld lk=%lld page=%lld cmd=%lld adc=%lld(n=%d,spi=%lld,wait=%lld) rd=%lld out=%lld dec=%lld irq_on=%lld\n",
-					avg_val, min_val, max_val, pos_cnt, total, neg_cnt, total, peak_cnt, pk_cells, tm->pipe,
+			if (log_sum)
+				nvt_drift_log_append("diff_check [PEAK] [|] stats: avg=%d min=%d max=%d high=%d/%d low=%d/%d pk=%d/%u pipe=%u [|] took=%lldus | irq_off=%lld lk=%lld page=%lld cmd=%lld adc=%lld(n=%d,spi=%lld,wait=%lld) rd=%lld out=%lld dec=%lld irq_on=%lld\n",
+						avg_val, min_val, max_val, pos_cnt, total, neg_cnt, total, peak_cnt, pk_cells, tm->pipe,
 						(long long)took_us, (long long)irq_off_us, (long long)tm->lock_wait_us,
-			(long long)tm->page_us, (long long)tm->cmd_us, (long long)tm->adc_us,
-			tm->adc_n, (long long)tm->adc_spi_us, (long long)tm->adc_wait_us,
-			(long long)tm->spi_rd_us, (long long)tm->out_us, (long long)dec_real_us, (long long)irq_on_us);
+						(long long)tm->page_us, (long long)tm->cmd_us, (long long)tm->adc_us,
+						tm->adc_n, (long long)tm->adc_spi_us, (long long)tm->adc_wait_us,
+						(long long)tm->spi_rd_us, (long long)tm->out_us, (long long)dec_real_us, (long long)irq_on_us);
+			else
+				nvt_drift_log_append("diff_check [PEAK]: avg=%d min=%d max=%d high=%d/%d low=%d/%d pk=%d/%u pipe=%u\n",
+						avg_val, min_val, max_val, pos_cnt, total, neg_cnt, total, peak_cnt, pk_cells, tm->pipe);
 			return 1;
 		}
 	} else {
