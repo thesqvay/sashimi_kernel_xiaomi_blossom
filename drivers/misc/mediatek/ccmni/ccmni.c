@@ -1,3 +1,6 @@
+#include <linux/fb.h>
+#include <linux/notifier.h>
+#include <linux/sashimiplus.h>
 // SPDX-License-Identifier: GPL-2.0
 /*
  * Copyright (C) 2015 MediaTek Inc.
@@ -475,6 +478,55 @@ static int ccmni_close(struct net_device *dev)
 	return 0;
 }
 
+
+static bool ccmni_screen_off;
+static unsigned long ccmni_blank_jiffies;
+static bool ccmni_fb_registered;
+
+static int ccmni_fb_notifier_cb(struct notifier_block *nb,
+				unsigned long event, void *data)
+{
+	struct fb_event *evdata = data;
+	int *blank;
+
+	if (event != FB_EVENT_BLANK || !evdata || !evdata->data)
+		return 0;
+
+	blank = evdata->data;
+	if (*blank == FB_BLANK_UNBLANK) {
+		WRITE_ONCE(ccmni_screen_off, false);
+	} else {
+		if (!READ_ONCE(ccmni_screen_off))
+			WRITE_ONCE(ccmni_blank_jiffies, jiffies);
+		WRITE_ONCE(ccmni_screen_off, true);
+	}
+	return 0;
+}
+
+static struct notifier_block ccmni_fb_nb = {
+	.notifier_call = ccmni_fb_notifier_cb,
+};
+
+static inline bool ccmni_batch_should_drop(void)
+{
+	unsigned long elapsed;
+	unsigned long cycle = 300UL * HZ; /* 5 min batch interval */
+	unsigned long grace = 10UL * HZ;  /* 10s grace after screen off */
+	unsigned long window = 15UL * HZ; /* 15s sync window every 5 min */
+
+	if (!READ_ONCE(sashimiplus_modem_batching) || !READ_ONCE(ccmni_screen_off))
+		return false;
+
+	elapsed = jiffies - READ_ONCE(ccmni_blank_jiffies);
+	if (elapsed < grace)
+		return false;
+
+	if (((elapsed - grace) % cycle) < window)
+		return false;
+
+	return true;
+}
+
 static int ccmni_start_xmit(struct sk_buff *skb, struct net_device *dev)
 {
 	int ret;
@@ -495,6 +547,15 @@ static int ccmni_start_xmit(struct sk_buff *skb, struct net_device *dev)
 	unsigned int tag_id = 0;
 #endif
 
+	if (unlikely(!ccmni_fb_registered)) {
+		ccmni_fb_registered = true;
+		fb_register_client(&ccmni_fb_nb);
+	}
+	if (unlikely(ccmni_batch_should_drop())) {
+		dev->stats.tx_dropped++;
+		dev_kfree_skb_any(skb);
+		return NETDEV_TX_OK;
+	}
 	if (ccmni->md_id < 0 || ccmni->md_id >= MAX_MD_NUM) {
 		CCMNI_INF_MSG(-1, "invalid md_id = %d\n", ccmni->md_id);
 		return NETDEV_TX_BUSY;

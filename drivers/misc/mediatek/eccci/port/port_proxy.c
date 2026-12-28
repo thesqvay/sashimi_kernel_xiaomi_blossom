@@ -1,3 +1,4 @@
+#include <linux/sashimiplus.h>
 // SPDX-License-Identifier: GPL-2.0
 /*
  * Copyright (C) 2016 MediaTek Inc.
@@ -644,7 +645,9 @@ int port_recv_skb(struct port_t *port, struct sk_buff *skb)
 			set_udc_status(skb);
 		port->rx_pkg_cnt++;
 		spin_unlock_irqrestore(&port->rx_skb_list.lock, flags);
-		__pm_wakeup_event(port->rx_wakelock, jiffies_to_msecs(HZ / 4));
+		__pm_wakeup_event(port->rx_wakelock,
+			(READ_ONCE(sashimiplus_modem_sleeper) && !strcmp(port->name, "ttyC0"))
+			? 40U : jiffies_to_msecs(HZ / 4));
 		spin_lock_irqsave(&port->rx_wq.lock, flags);
 		wake_up_all_locked(&port->rx_wq);
 		spin_unlock_irqrestore(&port->rx_wq.lock, flags);

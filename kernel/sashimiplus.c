@@ -13,6 +13,10 @@ EXPORT_SYMBOL_GPL(sashimiplus_disable_wifi_limit);
 
 bool sashimiplus_touch_boost;
 EXPORT_SYMBOL_GPL(sashimiplus_touch_boost);
+bool sashimiplus_modem_sleeper = true;
+EXPORT_SYMBOL_GPL(sashimiplus_modem_sleeper);
+bool sashimiplus_modem_batching = false;
+EXPORT_SYMBOL_GPL(sashimiplus_modem_batching);
 
 void __weak sashimiplus_apply_touch_boost(bool enable)
 {
@@ -119,14 +123,64 @@ static ssize_t wq_power_efficient_store(struct kobject *kobj,
 
 static struct kobj_attribute sashimiplus_touch_boost_attr =
 	__ATTR_RW(touch_boost);
+static ssize_t modem_sleeper_show(struct kobject *kobj,
+				  struct kobj_attribute *attr, char *buf)
+{
+	return scnprintf(buf, PAGE_SIZE, "%d\n",
+			 READ_ONCE(sashimiplus_modem_sleeper) ? 1 : 0);
+}
+
+static ssize_t modem_sleeper_store(struct kobject *kobj,
+				   struct kobj_attribute *attr,
+				   const char *buf, size_t count)
+{
+	bool val;
+	int ret;
+
+	ret = kstrtobool(buf, &val);
+	if (ret)
+		return ret;
+
+	WRITE_ONCE(sashimiplus_modem_sleeper, val);
+	return count;
+}
+
 static struct kobj_attribute sashimiplus_wq_pe_attr =
 	__ATTR_RW(wq_power_efficient);
+static ssize_t modem_batching_show(struct kobject *kobj,
+				   struct kobj_attribute *attr, char *buf)
+{
+	return scnprintf(buf, PAGE_SIZE, "%d\n",
+			 READ_ONCE(sashimiplus_modem_batching) ? 1 : 0);
+}
+
+static ssize_t modem_batching_store(struct kobject *kobj,
+				    struct kobj_attribute *attr,
+				    const char *buf, size_t count)
+{
+	bool val;
+	int ret;
+
+	ret = kstrtobool(buf, &val);
+	if (ret)
+		return ret;
+
+	WRITE_ONCE(sashimiplus_modem_batching, val);
+	return count;
+}
+
+static struct kobj_attribute sashimiplus_modem_sleeper_attr =
+	__ATTR_RW(modem_sleeper);
+static struct kobj_attribute sashimiplus_modem_batching_attr =
+	__ATTR_RW(modem_batching);
 
 static struct attribute *sashimiplus_attrs[] = {
 	&sashimiplus_thermal_attr.attr,
 	&sashimiplus_wifi_attr.attr,
 	&sashimiplus_touch_boost_attr.attr,
 	&sashimiplus_wq_pe_attr.attr,
+	&sashimiplus_modem_sleeper_attr.attr,
+	&sashimiplus_modem_batching_attr.attr,
 	NULL,
 };
 
