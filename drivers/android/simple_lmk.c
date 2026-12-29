@@ -213,10 +213,7 @@ static void set_task_rt_prio(struct task_struct *tsk, int priority)
 #endif
 
 static unsigned long slmk_last_reclaim;
-static unsigned short slmk_swap_pct __read_mostly = 92;
-module_param(slmk_swap_pct, ushort, 0644);
-
-static unsigned short slmk_vmpressure __read_mostly = 80;
+static unsigned short slmk_vmpressure __read_mostly = 85;
 module_param(slmk_vmpressure, short, 0644);
 
 static unsigned short slmk_low_mb __read_mostly = 96;
@@ -243,25 +240,9 @@ static inline unsigned long slmk_file_pages(void)
 	       global_node_page_state(NR_INACTIVE_FILE);
 }
 
-static bool slmk_swap_exhausted(unsigned short pct)
-{
-	long tot = total_swap_pages, fr;
-
-	if (tot <= 0)
-		return true;
-	fr = get_nr_swap_pages();
-	if (fr <= tot / 20)
-		return true;
-	return (tot - fr) * 100 >= tot * pct;
-}
-
 static unsigned long slmk_calc_target(void)
 {
-	unsigned long base = MIN_FREE_PAGES;
-
-	if (slmk_swap_exhausted(READ_ONCE(slmk_swap_pct)))
-		base += base / 2;
-	return base;
+	return MIN_FREE_PAGES;
 }
 
 static inline long slmk_avail_pages(long minfile)
@@ -553,14 +534,13 @@ static int simple_lmk_vmpressure_cb(struct notifier_block *nb,
 	long minfile = (unsigned long)READ_ONCE(slmk_min_file_mb) << (20 - PAGE_SHIFT);
 	long avail = slmk_avail_pages(minfile);
 	bool dry = file <= minfile;
-	bool swap_dead = slmk_swap_exhausted(READ_ONCE(slmk_swap_pct));
 	bool kill = false;
 
 	if (avail <= emerg / 2)
 		kill = true;
-	else if (avail <= emerg && (dry || pressure >= 70))
+	else if (avail <= emerg && (dry || pressure >= 60))
 		kill = true;
-	else if (avail <= low && dry && (pressure >= pct || swap_dead))
+	else if (avail <= low && dry && pressure >= pct)
 		kill = true;
 
 	if (!kill)
