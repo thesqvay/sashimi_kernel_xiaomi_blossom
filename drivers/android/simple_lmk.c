@@ -249,9 +249,21 @@ static unsigned long slmk_calc_target(void)
 	return base;
 }
 
+static inline long slmk_avail_pages(long minfile)
+{
+	long f = slmk_free_pages();
+	long fc = (long)slmk_file_pages() - minfile;
+
+	if (fc > 0)
+		f += fc;
+	return f;
+}
+
 static bool slmk_reclaim_needed(void)
 {
-	return slmk_free_pages() < (long)slmk_calc_target();
+	long minfile = (unsigned long)READ_ONCE(slmk_min_file_mb) << (20 - PAGE_SHIFT);
+
+	return slmk_avail_pages(minfile) < (long)slmk_calc_target();
 }
 
 static void scan_and_kill(void)
@@ -534,27 +546,27 @@ module_param(slmk_cooldown_ms, ushort, 0644);
 static int simple_lmk_vmpressure_cb(struct notifier_block *nb,
 				    unsigned long pressure, void *data)
 {
-	unsigned short pct = READ_ONCE(slmk_vmpressure);
-	long free = slmk_free_pages();
+	unsigned short pct = READ_ONCE(slmk_pressure_pct);
 	long file = slmk_file_pages();
 	long emerg = (unsigned long)READ_ONCE(slmk_emergency_mb) << (20 - PAGE_SHIFT);
 	long low = (unsigned long)READ_ONCE(slmk_low_mb) << (20 - PAGE_SHIFT);
 	long minfile = (unsigned long)READ_ONCE(slmk_min_file_mb) << (20 - PAGE_SHIFT);
+	long avail = slmk_avail_pages(minfile);
 	bool dry = file <= minfile;
 	bool swap_dead = slmk_swap_exhausted(READ_ONCE(slmk_swap_pct));
 	bool kill = false;
 
-	if (free <= emerg / 2)
+	if (avail <= emerg / 2)
 		kill = true;
-	else if (free <= emerg && (dry || pressure >= 50))
+	else if (avail <= emerg && (dry || pressure >= 70))
 		kill = true;
-	else if (free <= low && dry && (pressure >= pct || swap_dead))
+	else if (avail <= low && dry && (pressure >= pct || swap_dead))
 		kill = true;
 
 	if (!kill)
 		return NOTIFY_OK;
 
-	if (free > emerg / 2 &&
+	if (avail > emerg / 2 &&
 	    time_before(jiffies, slmk_last_reclaim + msecs_to_jiffies(READ_ONCE(slmk_cooldown_ms))))
 		return NOTIFY_OK;
 
