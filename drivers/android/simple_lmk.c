@@ -212,10 +212,55 @@ static void set_task_rt_prio(struct task_struct *tsk, int priority)
 #define SLEEP_DURATION_MS 28
 #endif
 
+static unsigned long slmk_last_reclaim;
+static unsigned short slmk_swap_pct __read_mostly = 92;
+module_param(slmk_swap_pct, ushort, 0644);
+
+static inline long slmk_free_pages(void)
+{
+	long f = global_zone_page_state(NR_FREE_PAGES) - totalreserve_pages;
+	return f > 0 ? f : 0;
+}
+
+static inline unsigned long slmk_file_pages(void)
+{
+	return global_node_page_state(NR_ACTIVE_FILE) +
+	       global_node_page_state(NR_INACTIVE_FILE);
+}
+
+static bool slmk_swap_exhausted(unsigned short pct)
+{
+	long tot = total_swap_pages, fr;
+
+	if (tot <= 0)
+		return true;
+	fr = get_nr_swap_pages();
+	if (fr <= tot / 20)
+		return true;
+	return (tot - fr) * 100 >= tot * pct;
+}
+
+static unsigned long slmk_calc_target(void)
+{
+	unsigned long base = MIN_FREE_PAGES;
+
+	if (slmk_swap_exhausted(READ_ONCE(slmk_swap_pct)))
+		base += base / 2;
+	return base;
+}
+
+static bool slmk_reclaim_needed(void)
+{
+	return slmk_free_pages() < (long)slmk_calc_target();
+}
+
 static void scan_and_kill(void)
 {
 	int i, nr_to_kill, nr_found = 0;
 	unsigned long pages_found;
+
+	WRITE_ONCE(slmk_last_reclaim, jiffies);
+	slmk_target_pages = slmk_calc_target();
 
 	/*
 	 * Reset nr_victims so the reaper thread and simple_lmk_mm_freed() are
@@ -331,7 +376,7 @@ static void scan_and_kill(void)
 	write_lock(&mm_free_lock);
 	reinit_completion(&reclaim_done);
 	reclaim_active = false;
-	nr_killed = (atomic_t)ATOMIC_INIT(0);
+	atomic_set(&nr_killed, 0);
 	write_unlock(&mm_free_lock);
 }
 
@@ -342,9 +387,11 @@ static int simple_lmk_reclaim_thread(void *data)
 	set_freezable();
 
 	while (1) {
-		wait_event_freezable(oom_waitq, atomic_read(&needs_reclaim));
+		wait_event_freezable(oom_waitq,
+				     atomic_cmpxchg(&needs_reclaim, 1, 0));
+		if (!slmk_reclaim_needed())
+			continue;
 		scan_and_kill();
-		atomic_set(&needs_reclaim, 0);
 	}
 
 	return 0;
@@ -469,37 +516,52 @@ void simple_lmk_mm_freed(struct mm_struct *mm)
 	read_unlock(&mm_free_lock);
 }
 
-static unsigned short slmk_vmpressure __read_mostly = 92;
+static unsigned short slmk_vmpressure __read_mostly = 80;
 module_param(slmk_vmpressure, short, 0644);
+
+static unsigned short slmk_low_mb __read_mostly = 96;
+module_param(slmk_low_mb, ushort, 0644);
+
+static unsigned short slmk_min_file_mb __read_mostly = 64;
+module_param(slmk_min_file_mb, ushort, 0644);
 
 static unsigned short slmk_emergency_mb __read_mostly = 24;
 module_param(slmk_emergency_mb, ushort, 0644);
 
+static unsigned short slmk_cooldown_ms __read_mostly = 500;
+module_param(slmk_cooldown_ms, ushort, 0644);
+
 static int simple_lmk_vmpressure_cb(struct notifier_block *nb,
 				    unsigned long pressure, void *data)
 {
-	unsigned short target_pct = READ_ONCE(slmk_vmpressure);
-	unsigned short emerg_mb = READ_ONCE(slmk_emergency_mb);
-	long free_ram = global_zone_page_state(NR_FREE_PAGES);
-	long emergency_ram = totalreserve_pages + ((unsigned long)emerg_mb << (20 - PAGE_SHIFT));
-	bool zram_full = false;
+	unsigned short pct = READ_ONCE(slmk_vmpressure);
+	long free = slmk_free_pages();
+	long file = slmk_file_pages();
+	long emerg = (unsigned long)READ_ONCE(slmk_emergency_mb) << (20 - PAGE_SHIFT);
+	long low = (unsigned long)READ_ONCE(slmk_low_mb) << (20 - PAGE_SHIFT);
+	long minfile = (unsigned long)READ_ONCE(slmk_min_file_mb) << (20 - PAGE_SHIFT);
+	bool dry = file <= minfile;
+	bool swap_dead = slmk_swap_exhausted(READ_ONCE(slmk_swap_pct));
+	bool kill = false;
 
-	if (total_swap_pages > 0) {
-		long free_sw = get_nr_swap_pages();
-		long tot_sw = total_swap_pages;
+	if (free <= emerg / 2)
+		kill = true;
+	else if (free <= emerg && (dry || pressure >= 50))
+		kill = true;
+	else if (free <= low && dry && (pressure >= pct || swap_dead))
+		kill = true;
 
-		if (free_sw <= 0 || (tot_sw - free_sw) * 100 >= tot_sw * target_pct)
-			zram_full = true;
-	} else if (pressure >= target_pct) {
-		zram_full = true;
-	}
+	if (!kill)
+		return NOTIFY_OK;
 
-	if (zram_full || free_ram <= emergency_ram) {
-		atomic_set(&needs_reclaim, 1);
-		smp_mb__after_atomic();
-		if (waitqueue_active(&oom_waitq))
-			wake_up(&oom_waitq);
-	}
+	if (free > emerg / 2 &&
+	    time_before(jiffies, slmk_last_reclaim + msecs_to_jiffies(READ_ONCE(slmk_cooldown_ms))))
+		return NOTIFY_OK;
+
+	atomic_set(&needs_reclaim, 1);
+	smp_mb__after_atomic();
+	if (waitqueue_active(&oom_waitq))
+		wake_up(&oom_waitq);
 
 	return NOTIFY_OK;
 }
