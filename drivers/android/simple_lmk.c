@@ -468,7 +468,7 @@ void simple_lmk_mm_freed(struct mm_struct *mm)
 	read_unlock(&mm_free_lock);
 }
 
-static unsigned short slmk_vmpressure __read_mostly = 75;
+static unsigned short slmk_vmpressure __read_mostly = 92;
 module_param(slmk_vmpressure, short, 0644);
 
 static unsigned short slmk_emergency_mb __read_mostly = 24;
@@ -536,7 +536,7 @@ static int simple_lmk_init_set(const char *val, const struct kernel_param *kp)
 		slmk_timeout = 150;
 	} else {
 		// 2GB or lower variant
-		slmk_minfree = 80;
+		slmk_minfree = 48;
 		slmk_timeout = 150;
 	}
 
