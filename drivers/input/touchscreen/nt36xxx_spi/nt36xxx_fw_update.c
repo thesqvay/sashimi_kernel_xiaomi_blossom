@@ -22,9 +22,6 @@
 
 #include "nt36xxx.h"
 
-extern u32 nvt_rst_delay_min_us;
-extern u32 nvt_rst_delay_max_us;
-extern atomic_t nvt_rst_delay_err_cnt;
 #if BOOT_UPDATE_FIRMWARE
 
 #define SIZE_4KB 4096
@@ -183,6 +180,10 @@ static int32_t nvt_bin_header_parser(const u8 *fwdata, size_t fwsize)
 	 * ilm_dlm_num (ILM & DLM) + ovly_sec_num + info_sec_num
 	 */
 	partition = ilm_dlm_num + ovly_sec_num + info_sec_num;
+	if (partition > 255U) {
+		NVT_ERR("too many partitions (%u), corrupt firmware header\n", partition);
+		return -EINVAL;
+	}
 	NVT_LOG("ovly_info = %d, ilm_dlm_num = %d, ovly_sec_num = %d, info_sec_num = %d, partition = %d\n",
 			ovly_info, ilm_dlm_num, ovly_sec_num, info_sec_num, partition);
 
@@ -547,12 +548,7 @@ static int32_t nvt_write_sram(const u8 *fwdata,
 	count = (size % chunk_len) ? (size / chunk_len) + 1 : (size / chunk_len);
 	for (i = 0; i < count; i++) {
 		len = (size < chunk_len) ? size : chunk_len;
-		ret = nvt_set_page(SRAM_addr);
-		if (ret) {
-			NVT_ERR("set page failed, ret = %d\n", ret);
-			return ret;
-		}
-		ret = nvt_spi_write_sram((uint8_t)(SRAM_addr & 0x7F), &fwdata[BIN_addr], len, speed_hz);
+		ret = nvt_spi_write_sram_page(SRAM_addr, &fwdata[BIN_addr], len, speed_hz);
 		if (ret) {
 			NVT_ERR("write to sram failed, ret = %d\n", ret);
 			return ret;
@@ -629,16 +625,54 @@ static int32_t nvt_check_fw_checksum(void)
 	uint32_t len = partition*4;
 	uint32_t list = 0;
 	int32_t ret = 0;
+	int32_t retries = 0;
+	struct spi_message m;
+	struct spi_transfer t[3];
+	uint32_t chk_addr = ts->mmap->R_ILM_CHECKSUM_ADDR;
+	uint32_t evt_addr = ts->mmap->EVENT_BUF_ADDR;
 
-	memset(fwbuf, 0, (len+1));
+	if (len == 0 || len + 1 + DUMMY_BYTES > sizeof(ts->rbuf) ||
+	    len + 1 > 1024U) {
+		NVT_ERR("checksum read len %u exceeds buffer size\n", len + 1);
+		return -EINVAL;
+	}
 
-	ret = nvt_set_page(ts->mmap->R_ILM_CHECKSUM_ADDR);
-	if (ret < 0)
-		return ret;
+	memset(t, 0, sizeof(t));
+	mutex_lock(&ts->xbuf_lock);
+	ts->xbuf[0] = SPI_WRITE_MASK(0xFF);
+	ts->xbuf[1] = (chk_addr >> 15) & 0xFF;
+	ts->xbuf[2] = (chk_addr >> 7) & 0xFF;
+	ts->xbuf[4] = SPI_WRITE_MASK(0xFF);
+	ts->xbuf[5] = (evt_addr >> 15) & 0xFF;
+	ts->xbuf[6] = (evt_addr >> 7) & 0xFF;
+	ts->xbuf[8] = SPI_READ_MASK((uint8_t)(chk_addr & 0x7F));
+	ts->xbuf[9] = 0;
 
-	/* read checksum */
-	fwbuf[0] = (ts->mmap->R_ILM_CHECKSUM_ADDR) & 0x7F;
-	ret = CTP_SPI_READ(ts->client, fwbuf, len+1);
+	t[0].tx_buf = &ts->xbuf[0];
+	t[0].len = 3;
+	t[0].cs_change = 1;
+	t[1].tx_buf = &ts->xbuf[8];
+	t[1].rx_buf = &ts->rbuf[0];
+	t[1].len = len + 1 + DUMMY_BYTES;
+	t[1].cs_change = 1;
+	t[2].tx_buf = &ts->xbuf[4];
+	t[2].len = 3;
+
+	spi_message_init(&m);
+	spi_message_add_tail(&t[0], &m);
+	spi_message_add_tail(&t[1], &m);
+	spi_message_add_tail(&t[2], &m);
+
+	while (retries < 5) {
+		ret = spi_sync(ts->client, &m);
+		if (ret == 0)
+			break;
+		retries++;
+		usleep_range(200, 400);
+	}
+	if (ret == 0)
+		memcpy(fwbuf + 1, ts->rbuf + 2, len);
+	mutex_unlock(&ts->xbuf_lock);
 	if (ret) {
 		NVT_ERR("Read fw checksum failed\n");
 		return ret;
@@ -871,15 +905,6 @@ static int32_t nvt_download_firmware_hw_crc(void)
 
 fail:
 		retry++;
-		if (READ_ONCE(nvt_rst_delay_min_us) != 150U ||
-		    READ_ONCE(nvt_rst_delay_max_us) != 250U) {
-			if (atomic_inc_return(&nvt_rst_delay_err_cnt) >= 5) {
-				WRITE_ONCE(nvt_rst_delay_min_us, 150U);
-				WRITE_ONCE(nvt_rst_delay_max_us, 250U);
-				atomic_set(&nvt_rst_delay_err_cnt, 0);
-				NVT_ERR("rst_delay_us reset to default 150 250 after 5 errors\n");
-			}
-		}
 		if(unlikely(retry > 2)) {
 			NVT_ERR("error, retry=%d\n", retry);
 			break;
@@ -889,8 +914,6 @@ fail:
 	if (ret == 0)
 		fw_crc_fail_streak = 0;
 
-	if (ret == 0)
-		atomic_set(&nvt_rst_delay_err_cnt, 0);
 	do_gettimeofday(&end);
 
 	return ret;
@@ -1026,6 +1049,14 @@ static int32_t nvt_update_firmware_internal(char *firmware_name, bool read_info)
 		if (!atomic_read(&recovery_in_progress))
 			NVT_LOG("Update firmware success! <%ld us>\n",
 			(end.tv_sec - start.tv_sec)*1000000L + (end.tv_usec - start.tv_usec));
+
+	if (ts->hw_crc) {
+		ret = nvt_set_page(ts->mmap->EVENT_BUF_ADDR);
+		if (ret) {
+			NVT_ERR("restore event-buffer page failed (%d)\n", ret);
+			goto download_fail;
+		}
+	}
 
 	if (read_info) {
 		ret = nvt_get_fw_info();

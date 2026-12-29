@@ -147,6 +147,8 @@ typedef struct touchscreen_usb_plugin_data {
 #define TP_VENDOR_HLT	    0x05
 #define TP_VENDOR_XNL	    0x06
 
+#define NVT_RBUF_SIZE		4096
+
 struct nvt_ts_data {
 	struct spi_device *client;
 	struct input_dev *input_dev;
@@ -182,7 +184,7 @@ struct nvt_ts_data {
 	uint8_t carrier_system;
 	uint8_t hw_crc;
 	uint16_t nvt_pid;
-	uint8_t rbuf[1025] ____cacheline_aligned;
+	uint8_t rbuf[NVT_RBUF_SIZE] ____cacheline_aligned;
 	uint8_t *xbuf;
 	struct mutex xbuf_lock;
 	bool irq_enabled;
@@ -270,8 +272,16 @@ extern bool debug_logs;
 extern unsigned int spi_flash_speed_x10;
 int32_t nvt_check_fw_status_nopage(void);
 int32_t nvt_get_fw_pipe_nopage(void);
+bool nvt_is_busy_or_blanked(void);
 int32_t nvt_spi_read_xdata(uint8_t offset, uint8_t *dst, uint16_t payload_len);
+int32_t nvt_spi_read_xdata_page(uint32_t addr, uint8_t *dst, uint16_t payload_len);
+int32_t nvt_write_addr_pair(uint32_t addr1, uint8_t data1,
+			    uint32_t addr2, uint8_t data2);
+int32_t nvt_spi_read_xdata_page(uint32_t addr, uint8_t *dst, uint16_t payload_len);
+int32_t nvt_write_addr_pair(uint32_t addr1, uint8_t data1,
+			    uint32_t addr2, uint8_t data2);
 int32_t nvt_spi_write_sram(uint8_t offset, const uint8_t *data, uint32_t len, u32 speed_hz);
+int32_t nvt_spi_write_sram_page(uint32_t sram_addr, const uint8_t *data, uint32_t len, u32 speed_hz);
 
 
 #endif /* _LINUX_NVT_TOUCH_H */

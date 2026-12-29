@@ -20,6 +20,7 @@
 
 #include <linux/proc_fs.h>
 #include <linux/seq_file.h>
+#include <linux/module.h>
 
 #include "nt36xxx.h"
 
@@ -69,6 +70,10 @@ static uint8_t nvt_xiaomi_conf_info_fw_ver = 0;
 static uint8_t nvt_xiaomi_conf_info_fae_id = 0;
 static uint64_t nvt_xiaomi_conf_info_reservation = 0;
 
+static bool nvt_mdata_bulk = true;
+module_param_named(mdata_bulk, nvt_mdata_bulk, bool, 0644);
+MODULE_PARM_DESC(mdata_bulk, "Batch XDATA metadata reads into large SPI transfers");
+
 /*******************************************************
 Description:
 	Novatek touchscreen change mode function.
@@ -80,33 +85,59 @@ int32_t nvt_change_mode(uint8_t mode)
 {
 	uint8_t buf[8] = {0};
 	int32_t ret = 0;
+	int32_t retries = 0;
+	struct spi_message m;
+	struct spi_transfer t[3];
+	uint32_t page_addr = ts->mmap->EVENT_BUF_ADDR | EVENT_MAP_HOST_CMD;
 
-	//---set xdata index to EVENT BUF ADDR---
-	ret = nvt_set_page(ts->mmap->EVENT_BUF_ADDR | EVENT_MAP_HOST_CMD);
-	if (ret < 0)
-		return ret;
+	memset(t, 0, sizeof(t));
+	mutex_lock(&ts->xbuf_lock);
+	ts->xbuf[0] = SPI_WRITE_MASK(0xFF);
+	ts->xbuf[1] = (page_addr >> 15) & 0xFF;
+	ts->xbuf[2] = (page_addr >> 7) & 0xFF;
+	ts->xbuf[4] = SPI_WRITE_MASK(EVENT_MAP_HOST_CMD);
+	ts->xbuf[5] = mode;
 
-	//---set mode---
-	buf[0] = EVENT_MAP_HOST_CMD;
-	buf[1] = mode;
-	ret = CTP_SPI_WRITE(ts->client, buf, 2);
+	t[0].tx_buf = &ts->xbuf[0];
+	t[0].len = 3;
+	t[0].cs_change = 1;
+	t[1].tx_buf = &ts->xbuf[4];
+	t[1].len = 2;
+
+	spi_message_init(&m);
+	spi_message_add_tail(&t[0], &m);
+	if (mode == NORMAL_MODE) {
+		ts->xbuf[8] = SPI_WRITE_MASK(EVENT_MAP_HANDSHAKING_or_SUB_CMD_BYTE);
+		ts->xbuf[9] = HANDSHAKING_HOST_READY;
+		t[1].cs_change = 1;
+		t[2].tx_buf = &ts->xbuf[8];
+		t[2].len = 2;
+		spi_message_add_tail(&t[1], &m);
+		spi_message_add_tail(&t[2], &m);
+	} else {
+		spi_message_add_tail(&t[1], &m);
+	}
+
+	while (retries < 5) {
+		ret = spi_sync(ts->client, &m);
+		if (ret == 0)
+			break;
+		retries++;
+		usleep_range(200, 400);
+	}
+	mutex_unlock(&ts->xbuf_lock);
 	if (ret < 0)
 		return ret;
 
 	if (mode == NORMAL_MODE) {
 		int retry;
-		buf[0] = EVENT_MAP_HANDSHAKING_or_SUB_CMD_BYTE;
-		buf[1] = HANDSHAKING_HOST_READY;
-		ret = CTP_SPI_WRITE(ts->client, buf, 2);
-		if (ret < 0)
-			return ret;
 
-		for (retry = 0; retry < 40; retry++) {
+		for (retry = 0; retry < 100; retry++) {
 			int32_t r;
 			if (retry < 2)
-				udelay(80);
+				udelay(25);
 			else
-				usleep_range(150, 250);
+				usleep_range(200, 300);
 			buf[0] = EVENT_MAP_HOST_CMD;
 			buf[1] = 0xFF;
 			r = CTP_SPI_READ(ts->client, buf, 2);
@@ -115,6 +146,7 @@ int32_t nvt_change_mode(uint8_t mode)
 			if (buf[1] == 0x00)
 				return 0;
 		}
+		NVT_ERR("NORMAL_MODE restore timeout, HOST_CMD=0x%02X\n", buf[1]);
 		return -ETIMEDOUT;
 	}
 	return 0;
@@ -157,46 +189,97 @@ return:
 static int32_t nvt_read_mdata_buf_internal(uint32_t xdata_addr,
 		uint32_t xdata_btn_addr, int32_t *out_buf, size_t capacity)
 {
-	uint8_t raw[SPI_TANSFER_LENGTH];
-	int32_t i = 0, ret = 0, data_len = ts->x_num * ts->y_num * 2;
+	struct spi_message m;
+	struct spi_transfer t[24];
+	uint8_t page_cmds[12][4];
+	uint16_t chunks[12];
+	uint32_t rbuf_offs[12];
+	int32_t i = 0, s = 0, sec_cnt = 0, ret = 0;
+	int32_t data_len = ts->x_num * ts->y_num * 2;
 	int32_t rem = data_len, out_idx = 0;
-	uint32_t addr = xdata_addr, cur_page = ~0U;
+	uint32_t addr = xdata_addr, cur_page = ~0U, rbuf_pos = 0;
+	int t_idx = 0;
+
 	if (!out_buf || data_len <= 0 ||
 	    (size_t)(data_len / 2 + TOUCH_KEY_NUM) > capacity)
 		return -EINVAL;
+
+	memset(t, 0, sizeof(t));
+	spi_message_init(&m);
+	mutex_lock(&ts->xbuf_lock);
+
 	while (rem > 0) {
 		uint32_t srem = XDATA_SECTOR_SIZE - (addr % XDATA_SECTOR_SIZE);
-		uint16_t chunk = (uint16_t)min_t(int32_t, rem, min_t(uint32_t, srem, SPI_TANSFER_LENGTH));
+		uint32_t bank_rem = 0x8000U - (addr & 0x7FFFU);
+		uint32_t lim;
+		uint16_t chunk;
 		uint32_t page = addr >> 7;
+
+		if (READ_ONCE(nvt_mdata_bulk))
+			lim = min_t(uint32_t, bank_rem, 2048U);
+		else
+			lim = min_t(uint32_t, srem, (uint32_t)SPI_TANSFER_LENGTH);
+		chunk = (uint16_t)min_t(int32_t, rem, lim);
+
+		if (unlikely((chunk & 1U) || sec_cnt >= 12 ||
+			     rbuf_pos + chunk + 1 + DUMMY_BYTES > sizeof(ts->rbuf))) {
+			mutex_unlock(&ts->xbuf_lock);
+			return -EINVAL;
+		}
 		if (page != cur_page) {
-			ret = nvt_set_page(addr);
-			if (ret < 0)
-				goto err_out;
+			page_cmds[sec_cnt][0] = SPI_WRITE_MASK(0xFF);
+			page_cmds[sec_cnt][1] = (addr >> 15) & 0xFF;
+			page_cmds[sec_cnt][2] = (addr >> 7) & 0xFF;
+			t[t_idx].tx_buf = page_cmds[sec_cnt];
+			t[t_idx].len = 3;
+			t[t_idx].cs_change = 1;
+			spi_message_add_tail(&t[t_idx], &m);
+			t_idx++;
 			cur_page = page;
 		}
-		if (unlikely(chunk & 1U)) {
-			ret = -EINVAL;
-			goto err_out;
-		}
-		ret = nvt_spi_read_xdata((uint8_t)(addr & 0x7F), raw, chunk);
-		if (ret < 0)
-			goto err_out;
-		for (i = 0; i < chunk; i += 2)
-			out_buf[out_idx++] = (int16_t)(raw[i] | (raw[i + 1] << 8));
+		ts->xbuf[rbuf_pos] = SPI_READ_MASK((uint8_t)(addr & 0x7F));
+		t[t_idx].tx_buf = &ts->xbuf[rbuf_pos];
+		t[t_idx].rx_buf = &ts->rbuf[rbuf_pos];
+		t[t_idx].len = chunk + 1 + DUMMY_BYTES;
+		chunks[sec_cnt] = chunk;
+		rbuf_offs[sec_cnt] = rbuf_pos + 1 + DUMMY_BYTES;
+		rbuf_pos += chunk + 1 + DUMMY_BYTES;
 		addr += chunk;
 		rem -= chunk;
+		sec_cnt++;
+		if (rem > 0)
+			t[t_idx].cs_change = 1;
+		spi_message_add_tail(&t[t_idx], &m);
+		t_idx++;
 	}
-#if TOUCH_KEY_NUM > 0
-	if ((xdata_btn_addr >> 7) != cur_page) {
-		ret = nvt_set_page(xdata_btn_addr);
-		if (ret < 0)
-			goto err_out;
+
+	ret = spi_sync(ts->client, &m);
+	if (ret == 0) {
+		for (s = 0; s < sec_cnt; s++) {
+			const uint8_t *p = &ts->rbuf[rbuf_offs[s]];
+			uint16_t c = chunks[s];
+			for (i = 0; i < c; i += 2)
+				out_buf[out_idx++] = (int16_t)(p[i] | (p[i + 1] << 8));
+		}
 	}
-	ret = nvt_spi_read_xdata((uint8_t)(xdata_btn_addr & 0x7F), raw, TOUCH_KEY_NUM * 2);
+	mutex_unlock(&ts->xbuf_lock);
 	if (ret < 0)
 		goto err_out;
-	for (i = 0; i < TOUCH_KEY_NUM; i++)
-		out_buf[out_idx++] = (int16_t)(raw[i * 2] | (raw[i * 2 + 1] << 8));
+
+#if TOUCH_KEY_NUM > 0
+	{
+		uint8_t raw[TOUCH_KEY_NUM * 2];
+		if ((xdata_btn_addr >> 7) != cur_page) {
+			ret = nvt_set_page(xdata_btn_addr);
+			if (ret < 0)
+				goto err_out;
+		}
+		ret = nvt_spi_read_xdata((uint8_t)(xdata_btn_addr & 0x7F), raw, TOUCH_KEY_NUM * 2);
+		if (ret < 0)
+			goto err_out;
+		for (i = 0; i < TOUCH_KEY_NUM; i++)
+			out_buf[out_idx++] = (int16_t)(raw[i * 2] | (raw[i * 2 + 1] << 8));
+	}
 #endif
 	return 0;
 err_out:
@@ -342,7 +425,7 @@ static int32_t nvt_fw_version_open(struct inode *inode, struct file *file)
 		return -ERESTARTSYS;
 	}
 
-	if (!bTouchIsAwake) {
+	if (!bTouchIsAwake || nvt_is_busy_or_blanked()) {
 		mutex_unlock(&ts->lock);
 		return -EBUSY;
 	}
@@ -386,7 +469,7 @@ static int32_t nvt_baseline_open(struct inode *inode, struct file *file)
 		return -ERESTARTSYS;
 	}
 
-	if (!bTouchIsAwake) {
+	if (!bTouchIsAwake || nvt_is_busy_or_blanked()) {
 		mutex_unlock(&ts->lock);
 		return -EBUSY;
 	}
@@ -448,7 +531,7 @@ static int32_t nvt_raw_open(struct inode *inode, struct file *file)
 		return -ERESTARTSYS;
 	}
 
-	if (!bTouchIsAwake) {
+	if (!bTouchIsAwake || nvt_is_busy_or_blanked()) {
 		mutex_unlock(&ts->lock);
 		return -EBUSY;
 	}
@@ -513,7 +596,7 @@ static int32_t nvt_diff_open(struct inode *inode, struct file *file)
 		return -ERESTARTSYS;
 	}
 
-	if (!bTouchIsAwake) {
+	if (!bTouchIsAwake || nvt_is_busy_or_blanked()) {
 		mutex_unlock(&ts->lock);
 		return -EBUSY;
 	}
@@ -582,7 +665,7 @@ static int32_t nvt_xiaomi_config_info_open(struct inode *inode, struct file *fil
 		return -ERESTARTSYS;
 	}
 
-	if (!bTouchIsAwake) {
+	if (!bTouchIsAwake || nvt_is_busy_or_blanked()) {
 		mutex_unlock(&ts->lock);
 		return -EBUSY;
 	}
@@ -692,7 +775,7 @@ static int32_t lct_tp_data_dump_open(struct inode *inode, struct file *file)
 	if (mutex_lock_interruptible(&ts->lock))
 		return -ERESTARTSYS;
 
-	if (!bTouchIsAwake) {
+	if (!bTouchIsAwake || nvt_is_busy_or_blanked()) {
 		mutex_unlock(&ts->lock);
 		return -EBUSY;
 	}
@@ -843,7 +926,7 @@ static ssize_t nvt_pf_switch_proc_read(struct file *filp, char __user *buf, size
 		return -ERESTARTSYS;
 	}
 
-	if (!bTouchIsAwake) {
+	if (!bTouchIsAwake || nvt_is_busy_or_blanked()) {
 		mutex_unlock(&ts->lock);
 		return -EBUSY;
 	}
@@ -1030,7 +1113,7 @@ static ssize_t nvt_sensitivity_switch_proc_read(struct file *filp, char __user *
 		return -ERESTARTSYS;
 	}
 
-	if (!bTouchIsAwake) {
+	if (!bTouchIsAwake || nvt_is_busy_or_blanked()) {
 		mutex_unlock(&ts->lock);
 		return -EBUSY;
 	}
@@ -1217,7 +1300,7 @@ static ssize_t nvt_er_range_switch_proc_read(struct file *filp, char __user *buf
 		return -ERESTARTSYS;
 	}
 
-	if (!bTouchIsAwake) {
+	if (!bTouchIsAwake || nvt_is_busy_or_blanked()) {
 		mutex_unlock(&ts->lock);
 		return -EBUSY;
 	}
@@ -1401,7 +1484,7 @@ static ssize_t nvt_max_power_switch_proc_read(struct file *filp, char __user *bu
 	if (mutex_lock_interruptible(&ts->lock))
 		return -ERESTARTSYS;
 
-	if (!bTouchIsAwake) {
+	if (!bTouchIsAwake || nvt_is_busy_or_blanked()) {
 		mutex_unlock(&ts->lock);
 		return -EBUSY;
 	}
@@ -1444,7 +1527,7 @@ static ssize_t nvt_max_power_switch_proc_write(struct file *filp, const char __u
 	if (mutex_lock_interruptible(&ts->lock))
 		return -ERESTARTSYS;
 
-	if (!bTouchIsAwake) {
+	if (!bTouchIsAwake || nvt_is_busy_or_blanked()) {
 		mutex_unlock(&ts->lock);
 		return -EBUSY;
 	}
@@ -1563,7 +1646,7 @@ static ssize_t nvt_edge_reject_switch_proc_read(struct file *filp, char __user *
 		return -ERESTARTSYS;
 	}
 
-	if (!bTouchIsAwake) {
+	if (!bTouchIsAwake || nvt_is_busy_or_blanked()) {
 		mutex_unlock(&ts->lock);
 		return -EBUSY;
 	}
@@ -1756,7 +1839,7 @@ static ssize_t nvt_pocket_palm_switch_proc_read(struct file *filp, char __user *
 		return -ERESTARTSYS;
 	}
 
-	if (!bTouchIsAwake) {
+	if (!bTouchIsAwake || nvt_is_busy_or_blanked()) {
 		mutex_unlock(&ts->lock);
 		return -EBUSY;
 	}
@@ -1951,7 +2034,7 @@ static ssize_t nvt_charger_switch_proc_read(struct file *filp, char __user *buf,
 		return -ERESTARTSYS;
 	}
 
-	if (!bTouchIsAwake) {
+	if (!bTouchIsAwake || nvt_is_busy_or_blanked()) {
 		mutex_unlock(&ts->lock);
 		return -EBUSY;
 	}

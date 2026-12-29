@@ -117,6 +117,10 @@ struct mtk_spi {
 	const struct mtk_spi_compatible *dev_comp;
 	struct pm_qos_request spi_qos_request;
 	u32 spi_clk_hz;
+	u32 last_speed_hz;
+	const struct mtk_chip_config *last_chip_config;
+	const struct spi_device *last_prepare_spi;
+	u16 last_prepare_mode;
 };
 
 static const struct mtk_spi_compatible mtk_common_compat;
@@ -307,6 +311,11 @@ static int mtk_spi_prepare_message(struct spi_master *master,
 	struct mtk_chip_config *chip_config = spi->controller_data;
 	struct mtk_spi *mdata = spi_master_get_devdata(master);
 
+	if (mdata->last_prepare_spi == spi &&
+	    mdata->last_prepare_mode == spi->mode &&
+	    mdata->last_chip_config == chip_config)
+		return 0;
+
 	cpha = spi->mode & SPI_CPHA ? 1 : 0;
 	cpol = spi->mode & SPI_CPOL ? 1 : 0;
 
@@ -373,6 +382,8 @@ static int mtk_spi_prepare_message(struct spi_master *master,
 		writel(mdata->pad_sel[spi->chip_select],
 		       mdata->base + SPI_PAD_SEL_REG);
 
+	mdata->last_prepare_spi = spi;
+	mdata->last_prepare_mode = spi->mode;
 	return 0;
 }
 
@@ -389,10 +400,10 @@ static void mtk_spi_set_cs(struct spi_device *spi, bool enable)
 		reg_val |= SPI_CMD_PAUSE_EN;
 		writel(reg_val, mdata->base + SPI_CMD_REG);
 	} else {
-		reg_val &= ~SPI_CMD_PAUSE_EN;
+		reg_val &= ~(SPI_CMD_PAUSE_EN | SPI_CMD_RST);
+		writel(reg_val | SPI_CMD_RST, mdata->base + SPI_CMD_REG);
 		writel(reg_val, mdata->base + SPI_CMD_REG);
 		mdata->state = MTK_SPI_IDLE;
-		mtk_spi_reset(mdata);
 	}
 }
 
@@ -403,6 +414,10 @@ static void mtk_spi_prepare_transfer(struct spi_master *master,
 	struct mtk_spi *mdata = spi_master_get_devdata(master);
 	u32 cs_setuptime, cs_holdtime, cs_idletime = 0;
 	struct mtk_chip_config *chip_config = spi->controller_data;
+
+	if (mdata->last_speed_hz == xfer->speed_hz &&
+	    mdata->last_chip_config == chip_config)
+		return;
 
 	spi_clk_hz = mdata->spi_clk_hz ?: clk_get_rate(mdata->spi_clk);
 	if (xfer->speed_hz < spi_clk_hz / 2)
@@ -467,6 +482,9 @@ static void mtk_spi_prepare_transfer(struct spi_master *master,
 	reg_val &= ~SPI_CFG1_CS_IDLE_MASK;
 	reg_val |= (((cs_idletime - 1) & 0xff) << SPI_CFG1_CS_IDLE_OFFSET);
 	writel(reg_val, mdata->base + SPI_CFG1_REG);
+
+	mdata->last_speed_hz = xfer->speed_hz;
+	mdata->last_chip_config = chip_config;
 }
 
 static void mtk_spi_setup_packet(struct spi_master *master)
@@ -653,7 +671,7 @@ static int mtk_spi_transfer_one(struct spi_master *master,
 	struct mtk_spi *mdata = spi_master_get_devdata(master);
 
 	spi_debug("xfer->len:%d\n", xfer->len);
-	if (likely(xfer->speed_hz) && xfer->len > 32) {
+	if (likely(xfer->speed_hz) && xfer->len > 256) {
 		us = (unsigned long)div_u64((u64)xfer->len * 8ULL * USEC_PER_SEC,
 					    xfer->speed_hz) + 20000UL;
 		pm_qos_update_request_timeout(&mdata->spi_qos_request, 500, us);
@@ -833,14 +851,9 @@ static int mtk_spi_probe(struct platform_device *pdev)
 	ret = of_property_read_u32(pdev->dev.of_node,
 		"mediatek,kthread-rt", &value);
 	if (ret < 0)
-		dev_notice(&pdev->dev,
-			"No 'mediatek,kthread-rt' property\n");
-	else {
-		if (value == 1)
-			master->rt = true;
-		else
-			master->rt = false;
-	}
+		master->rt = true;
+	else
+		master->rt = (value == 1);
 
 	if (mdata->dev_comp->need_pad_sel) {
 		mdata->pad_num = of_property_count_u32_elems(
@@ -1142,6 +1155,9 @@ static int mtk_spi_runtime_resume(struct device *dev)
 		}
 	}
 
+	mdata->last_speed_hz = 0;
+	mdata->last_chip_config = NULL;
+	mdata->last_prepare_spi = NULL;
 	return 0;
 }
 #endif /* CONFIG_PM */
