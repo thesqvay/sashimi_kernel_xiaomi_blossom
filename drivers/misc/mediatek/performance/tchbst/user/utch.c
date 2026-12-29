@@ -264,18 +264,30 @@ static const struct file_operations fop = {
 	.llseek = seq_lseek,
 	.release = single_release,
 };
+extern void ktch_set_enabled(bool enable);
+
 void sashimiplus_apply_touch_boost(bool enable)
 {
 	int i;
 
+	ktch_set_enabled(enable);
 	mutex_lock(&notify_lock);
-	touch_boost_value = enable ? 65 : TOUCH_BOOST_EAS;
+	usrtch_dbg = !enable;
+	touch_boost_value = enable ? 65 : 0;
 	touch_boost_opp = enable ? 0 : TOUCH_BOOST_OPP;
 	touch_boost_duration = enable ? 150000000ULL : TOUCH_TIMEOUT_NSEC;
 	if (target_freq) {
 		for (i = 0; i < perfmgr_clusters; i++)
-			target_freq[i].min =
-				mt_cpufreq_get_freq_by_idx(i, touch_boost_opp);
+			target_freq[i].min = enable ?
+				mt_cpufreq_get_freq_by_idx(i, touch_boost_opp) : -1;
+	}
+	if (!enable) {
+		disable_touch_boost_timer();
+#ifdef CONFIG_MTK_SCHED_EXTENSION
+		update_eas_uclamp_min(EAS_UCLAMP_KIR_TOUCH, CGROUP_TA, 0);
+#endif
+		if (reset_freq)
+			update_userlimit_cpu_freq(CPU_KIR_TOUCH, perfmgr_clusters, reset_freq);
 	}
 	mutex_unlock(&notify_lock);
 }
@@ -292,7 +304,8 @@ int init_utch(struct proc_dir_entry *parent)
 	/*create usr touch root procfs*/
 	usrtch_root = proc_mkdir("user", parent);
 
-	touch_boost_value = READ_ONCE(sashimiplus_touch_boost) ? 65 : TOUCH_BOOST_EAS;
+	usrtch_dbg = !READ_ONCE(sashimiplus_touch_boost);
+	touch_boost_value = READ_ONCE(sashimiplus_touch_boost) ? 65 : 0;
 
 	touch_event = 2;
 	touch_boost_opp = READ_ONCE(sashimiplus_touch_boost) ? 0 : TOUCH_BOOST_OPP;

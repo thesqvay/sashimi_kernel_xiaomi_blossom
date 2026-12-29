@@ -36,7 +36,7 @@ struct boost {
 
 static struct boost ktchboost;
 
-static int ktch_mgr_enable = 1;
+static int ktch_mgr_enable = 0;
 static int ktch_mgr_core = 1;
 static int ktch_mgr_freq = 1;
 static int ktch_mgr_clstr = 1;
@@ -69,6 +69,17 @@ void set_freq(int enable, int core, int freq)
 
 	update_userlimit_cpu_freq(CPU_KIR_PERFTOUCH,
 			perfmgr_clusters, freq_to_set);
+}
+
+void ktch_set_enabled(bool enable)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&ktchboost.touch_lock, flags);
+	ktch_mgr_enable = enable ? 1 : 0;
+	spin_unlock_irqrestore(&ktchboost.touch_lock, flags);
+	if (!enable)
+		set_freq(0, 0, 0);
 }
 
 static int ktchboost_thread(void *ptr)
