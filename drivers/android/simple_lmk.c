@@ -216,6 +216,21 @@ static unsigned long slmk_last_reclaim;
 static unsigned short slmk_swap_pct __read_mostly = 92;
 module_param(slmk_swap_pct, ushort, 0644);
 
+static unsigned short slmk_vmpressure __read_mostly = 80;
+module_param(slmk_vmpressure, short, 0644);
+
+static unsigned short slmk_low_mb __read_mostly = 96;
+module_param(slmk_low_mb, ushort, 0644);
+
+static unsigned short slmk_min_file_mb __read_mostly = 64;
+module_param(slmk_min_file_mb, ushort, 0644);
+
+static unsigned short slmk_emergency_mb __read_mostly = 24;
+module_param(slmk_emergency_mb, ushort, 0644);
+
+static unsigned short slmk_cooldown_ms __read_mostly = 500;
+module_param(slmk_cooldown_ms, ushort, 0644);
+
 static inline long slmk_free_pages(void)
 {
 	long f = global_zone_page_state(NR_FREE_PAGES) - totalreserve_pages;
@@ -528,25 +543,10 @@ void simple_lmk_mm_freed(struct mm_struct *mm)
 	read_unlock(&mm_free_lock);
 }
 
-static unsigned short slmk_vmpressure __read_mostly = 80;
-module_param(slmk_vmpressure, short, 0644);
-
-static unsigned short slmk_low_mb __read_mostly = 96;
-module_param(slmk_low_mb, ushort, 0644);
-
-static unsigned short slmk_min_file_mb __read_mostly = 64;
-module_param(slmk_min_file_mb, ushort, 0644);
-
-static unsigned short slmk_emergency_mb __read_mostly = 24;
-module_param(slmk_emergency_mb, ushort, 0644);
-
-static unsigned short slmk_cooldown_ms __read_mostly = 500;
-module_param(slmk_cooldown_ms, ushort, 0644);
-
 static int simple_lmk_vmpressure_cb(struct notifier_block *nb,
 				    unsigned long pressure, void *data)
 {
-	unsigned short pct = READ_ONCE(slmk_pressure_pct);
+	unsigned short pct = READ_ONCE(slmk_vmpressure);
 	long file = slmk_file_pages();
 	long emerg = (unsigned long)READ_ONCE(slmk_emergency_mb) << (20 - PAGE_SHIFT);
 	long low = (unsigned long)READ_ONCE(slmk_low_mb) << (20 - PAGE_SHIFT);
