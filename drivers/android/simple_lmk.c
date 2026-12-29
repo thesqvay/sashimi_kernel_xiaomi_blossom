@@ -65,15 +65,16 @@ static void victim_swap(void *lhs_ptr, void *rhs_ptr, int size)
 	swap(*lhs, *rhs);
 }
 
-static unsigned long get_total_mm_pages(struct mm_struct *mm)
+static unsigned long slmk_target_pages;
+
+static unsigned long slmk_victim_pages(struct mm_struct *mm)
 {
-	unsigned long pages = 0;
-	int i;
+	unsigned long gain = get_mm_counter(mm, MM_ANONPAGES);
 
-	for (i = 0; i < NR_MM_COUNTERS; i++)
-		pages += get_mm_counter(mm, i);
-
-	return pages;
+	gain = gain * 3 / 4;
+	gain += get_mm_counter(mm, MM_SWAPENTS) / 3;
+	gain += mm_pgtables_bytes(mm) >> PAGE_SHIFT;
+	return gain;
 }
 
 static unsigned long find_victims(int *vindex)
@@ -136,7 +137,7 @@ static unsigned long find_victims(int *vindex)
 			/* Store this potential victim away for later */
 			victims[*vindex].tsk = vtsk;
 			victims[*vindex].mm = vtsk->mm;
-			victims[*vindex].size = get_total_mm_pages(vtsk->mm);
+			victims[*vindex].size = slmk_victim_pages(vtsk->mm);
 
 			/* Count the number of pages that have been found */
 			pages_found += victims[*vindex].size;
@@ -158,7 +159,7 @@ static unsigned long find_victims(int *vindex)
 		     sizeof(*victims), victim_cmp, victim_swap);
 
 		/* Stop when we are out of space or have enough pages found */
-		if (*vindex == MAX_VICTIMS || pages_found >= MIN_FREE_PAGES) {
+		if (*vindex == MAX_VICTIMS || pages_found >= slmk_target_pages) {
 			/* Zero out any remaining buckets we didn't touch */
 			if (i > min_adj)
 				memset(&task_bucket[min_adj], 0,
@@ -185,7 +186,7 @@ static int process_victims(int vlen)
 		struct task_struct *vtsk = victim->tsk;
 
 		/* The victim's mm lock is taken in find_victims; release it */
-		if (pages_found >= MIN_FREE_PAGES) {
+		if (pages_found >= slmk_target_pages) {
 			task_unlock(vtsk);
 		} else {
 			pages_found += victim->size;
@@ -232,7 +233,7 @@ static void scan_and_kill(void)
 	}
 
 	/* Minimize the number of victims if we found more pages than needed */
-	if (pages_found > MIN_FREE_PAGES) {
+	if (pages_found > slmk_target_pages) {
 		/* First round of processing to weed out unneeded victims */
 		nr_to_kill = process_victims(nr_found);
 
@@ -516,6 +517,21 @@ static int simple_lmk_init_set(const char *val, const struct kernel_param *kp)
 	unsigned long total_mb = 0;
 
 	if (!atomic_cmpxchg(&init_done, 0, 1)) {
+		total_mb = totalram_pages() >> (20 - PAGE_SHIFT);
+		if (total_mb > 3072) {
+			slmk_minfree = 155;
+			slmk_timeout = 145;
+		} else if (total_mb > 2048) {
+			slmk_minfree = 128;
+			slmk_timeout = 150;
+		} else {
+			slmk_minfree = 48;
+			slmk_timeout = 150;
+		}
+
+		pr_info_once("Detected %lu megabytes of device RAM, setting minfree to %hu with timeout of %hu\n",
+			total_mb, slmk_minfree, slmk_timeout);
+
 		thread = kthread_run(simple_lmk_reaper_thread, NULL,
 				     "simple_lmkd_reaper");
 		BUG_ON(IS_ERR(thread));
@@ -524,24 +540,6 @@ static int simple_lmk_init_set(const char *val, const struct kernel_param *kp)
 		BUG_ON(IS_ERR(thread));
 		BUG_ON(vmpressure_notifier_register(&vmpressure_notif));
 	}
-
-	total_mb = totalram_pages() >> (20 - PAGE_SHIFT);
-	if (total_mb > 3072) {
-		// 4GB+ variant
-		slmk_minfree = 155;
-		slmk_timeout = 145;
-	} else if (total_mb > 2048) {
-		// 3GB variant
-		slmk_minfree = 128;
-		slmk_timeout = 150;
-	} else {
-		// 2GB or lower variant
-		slmk_minfree = 48;
-		slmk_timeout = 150;
-	}
-
-	pr_info_once("Detected %lu megabytes of device RAM, setting minfree to %hu with timeout of %hu\n",
-		total_mb, slmk_minfree, slmk_timeout);
 	return 0;
 }
 
