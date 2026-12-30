@@ -59,8 +59,6 @@ static size_t huge_class_size;
 static unsigned long zram_recomp_cursor;
 static atomic64_t zram_recomp_ok = ATOMIC64_INIT(0);
 static atomic64_t zram_recomp_saved = ATOMIC64_INIT(0);
-static struct zram *zram_auto_dev;
-static struct delayed_work zram_auto_recomp_work;
 
 
 static const struct block_device_operations zram_devops;
@@ -1975,66 +1973,6 @@ release_init_lock:
 	return ret;
 }
 
-static void zram_auto_recomp_fn(struct work_struct *work)
-{
-	struct zram *zram = READ_ONCE(zram_auto_dev);
-	unsigned long nr_pages, index, scanned, done = 0;
-	struct page *page;
-
-	if (!zram)
-		return;
-	if (!down_read_trylock(&zram->init_lock))
-		goto reschedule;
-	if (!init_done(zram) || !zram->comp_algs[ZRAM_SECONDARY_COMP])
-		goto unlock;
-	page = alloc_page(GFP_KERNEL | __GFP_NORETRY | __GFP_NOWARN);
-	if (!page)
-		goto unlock;
-	nr_pages = zram->disksize >> PAGE_SHIFT;
-	for (scanned = 0; scanned < nr_pages; scanned++) {
-		int err;
-
-		index = zram_recomp_cursor++;
-		if (zram_recomp_cursor >= nr_pages)
-			zram_recomp_cursor = 0;
-		if (!zram_slot_trylock(zram, index))
-			continue;
-		if (!zram_allocated(zram, index) ||
-		    zram_test_flag(zram, index, ZRAM_WB) ||
-		    zram_test_flag(zram, index, ZRAM_UNDER_WB) ||
-		    zram_test_flag(zram, index, ZRAM_SAME) ||
-		    zram_test_flag(zram, index, ZRAM_INCOMPRESSIBLE)) {
-			zram_slot_unlock(zram, index);
-			continue;
-		}
-		if (!zram_test_flag(zram, index, ZRAM_IDLE)) {
-			zram_set_flag(zram, index, ZRAM_IDLE);
-			zram_slot_unlock(zram, index);
-			continue;
-		}
-		err = zram_recompress(zram, index, page, 2048,
-				      ZRAM_SECONDARY_COMP, ZRAM_MAX_COMPS);
-		if (!err)
-			done++;
-		zram_slot_unlock(zram, index);
-		if (err)
-			break;
-		if (done >= 2048UL)
-			break;
-		if (done) {
-			if (nr_running() >= 3 && (done & 15UL) == 0)
-				msleep(15);
-			else if ((done & 63UL) == 0)
-				usleep_range(1500, 2500);
-		}
-		cond_resched();
-	}
-	__free_page(page);
-unlock:
-	up_read(&zram->init_lock);
-reschedule:
-	schedule_delayed_work(&zram_auto_recomp_work, msecs_to_jiffies(25000));
-}
 #endif
 
 /*
@@ -2559,10 +2497,6 @@ static int zram_add(void)
 	comp_algorithm_set(zram, ZRAM_PRIMARY_COMP, default_compressor);
 #ifdef CONFIG_ZRAM_MULTI_COMP
 	comp_algorithm_set(zram, ZRAM_SECONDARY_COMP, "zstd");
-	if (!cmpxchg(&zram_auto_dev, NULL, zram)) {
-		INIT_DELAYED_WORK(&zram_auto_recomp_work, zram_auto_recomp_fn);
-		schedule_delayed_work(&zram_auto_recomp_work, msecs_to_jiffies(30000));
-	}
 #endif
 
 	zram_debugfs_register(zram);
