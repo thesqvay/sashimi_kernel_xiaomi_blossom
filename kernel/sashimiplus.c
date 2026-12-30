@@ -17,6 +17,8 @@ bool sashimiplus_modem_sleeper = true;
 EXPORT_SYMBOL_GPL(sashimiplus_modem_sleeper);
 bool sashimiplus_modem_batching = false;
 EXPORT_SYMBOL_GPL(sashimiplus_modem_batching);
+bool sashimiplus_cci_boost = false;
+EXPORT_SYMBOL_GPL(sashimiplus_cci_boost);
 
 void __weak sashimiplus_apply_touch_boost(bool enable)
 {
@@ -174,6 +176,31 @@ static struct kobj_attribute sashimiplus_modem_sleeper_attr =
 static struct kobj_attribute sashimiplus_modem_batching_attr =
 	__ATTR_RW(modem_batching);
 
+static ssize_t cci_boost_show(struct kobject *kobj,
+			      struct kobj_attribute *attr, char *buf)
+{
+	return scnprintf(buf, PAGE_SIZE, "%d\n",
+			 READ_ONCE(sashimiplus_cci_boost) ? 1 : 0);
+}
+
+static ssize_t cci_boost_store(struct kobject *kobj,
+			       struct kobj_attribute *attr,
+			       const char *buf, size_t count)
+{
+	bool val;
+	int ret;
+
+	ret = kstrtobool(buf, &val);
+	if (ret)
+		return ret;
+
+	WRITE_ONCE(sashimiplus_cci_boost, val);
+	return count;
+}
+
+static struct kobj_attribute sashimiplus_cci_boost_attr =
+	__ATTR_RW(cci_boost);
+
 static struct attribute *sashimiplus_attrs[] = {
 	&sashimiplus_thermal_attr.attr,
 	&sashimiplus_wifi_attr.attr,
@@ -181,6 +208,7 @@ static struct attribute *sashimiplus_attrs[] = {
 	&sashimiplus_wq_pe_attr.attr,
 	&sashimiplus_modem_sleeper_attr.attr,
 	&sashimiplus_modem_batching_attr.attr,
+	&sashimiplus_cci_boost_attr.attr,
 	NULL,
 };
 

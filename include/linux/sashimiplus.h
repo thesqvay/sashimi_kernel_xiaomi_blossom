@@ -10,6 +10,7 @@ extern bool sashimiplus_touch_boost;
 extern int wq_power_efficient;
 extern bool sashimiplus_modem_sleeper;
 extern bool sashimiplus_modem_batching;
+extern bool sashimiplus_cci_boost;
 
 void sashimiplus_apply_touch_boost(bool enable);
 

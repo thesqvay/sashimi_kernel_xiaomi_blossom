@@ -44,22 +44,22 @@
 #define CPU_DVFS_FREQ15_LL_FY    400000    /* KHz */
 
 /* for DVFS OPP table CCI */
-#define CPU_DVFS_FREQ0_CCI_FY    1051000    /* KHz */
-#define CPU_DVFS_FREQ1_CCI_FY    1006000    /* KHz */
-#define CPU_DVFS_FREQ2_CCI_FY     962000    /* KHz */
-#define CPU_DVFS_FREQ3_CCI_FY     917000    /* KHz */
-#define CPU_DVFS_FREQ4_CCI_FY     878000    /* KHz */
-#define CPU_DVFS_FREQ5_CCI_FY     840000    /* KHz */
-#define CPU_DVFS_FREQ6_CCI_FY     801000    /* KHz */
-#define CPU_DVFS_FREQ7_CCI_FY     763000    /* KHz */
-#define CPU_DVFS_FREQ8_CCI_FY     724000    /* KHz */
-#define CPU_DVFS_FREQ9_CCI_FY     658000    /* KHz */
-#define CPU_DVFS_FREQ10_CCI_FY    592000    /* KHz */
-#define CPU_DVFS_FREQ11_CCI_FY    525000    /* KHz */
-#define CPU_DVFS_FREQ12_CCI_FY    459000    /* KHz */
-#define CPU_DVFS_FREQ13_CCI_FY    392000    /* KHz */
-#define CPU_DVFS_FREQ14_CCI_FY    339000    /* KHz */
-#define CPU_DVFS_FREQ15_CCI_FY    300000    /* KHz */
+#define CPU_DVFS_FREQ0_CCI_FY	1251000    /* KHz */
+#define CPU_DVFS_FREQ1_CCI_FY	1051000    /* KHz */
+#define CPU_DVFS_FREQ2_CCI_FY	1006000    /* KHz */
+#define CPU_DVFS_FREQ3_CCI_FY	962000    /* KHz */
+#define CPU_DVFS_FREQ4_CCI_FY	917000    /* KHz */
+#define CPU_DVFS_FREQ5_CCI_FY	878000    /* KHz */
+#define CPU_DVFS_FREQ6_CCI_FY	840000    /* KHz */
+#define CPU_DVFS_FREQ7_CCI_FY	801000    /* KHz */
+#define CPU_DVFS_FREQ8_CCI_FY	763000    /* KHz */
+#define CPU_DVFS_FREQ9_CCI_FY	724000    /* KHz */
+#define CPU_DVFS_FREQ10_CCI_FY	658000    /* KHz */
+#define CPU_DVFS_FREQ11_CCI_FY	592000    /* KHz */
+#define CPU_DVFS_FREQ12_CCI_FY	525000    /* KHz */
+#define CPU_DVFS_FREQ13_CCI_FY	459000    /* KHz */
+#define CPU_DVFS_FREQ14_CCI_FY	392000    /* KHz */
+#define CPU_DVFS_FREQ15_CCI_FY	339000    /* KHz */
 
 /* for DVFS OPP table */
 #define CPU_DVFS_VOLT0_VPROC_L_FY    111875        /* 10uV */
@@ -151,22 +151,22 @@
 #define CPU_DVFS_FREQ15_LL_SB    400000    /* KHz */
 
 /* for DVFS OPP table CCI */
-#define CPU_DVFS_FREQ0_CCI_SB    1101000    /* KHz */
-#define CPU_DVFS_FREQ1_CCI_SB    1049000    /* KHz */
-#define CPU_DVFS_FREQ2_CCI_SB     998000    /* KHz */
-#define CPU_DVFS_FREQ3_CCI_SB     946000    /* KHz */
-#define CPU_DVFS_FREQ4_CCI_SB     902000    /* KHz */
-#define CPU_DVFS_FREQ5_CCI_SB     857000    /* KHz */
-#define CPU_DVFS_FREQ6_CCI_SB     813000    /* KHz */
-#define CPU_DVFS_FREQ7_CCI_SB     769000    /* KHz */
-#define CPU_DVFS_FREQ8_CCI_SB     724000    /* KHz */
-#define CPU_DVFS_FREQ9_CCI_SB     658000    /* KHz */
-#define CPU_DVFS_FREQ10_CCI_SB    592000    /* KHz */
-#define CPU_DVFS_FREQ11_CCI_SB    525000    /* KHz */
-#define CPU_DVFS_FREQ12_CCI_SB    459000    /* KHz */
-#define CPU_DVFS_FREQ13_CCI_SB    392000    /* KHz */
-#define CPU_DVFS_FREQ14_CCI_SB    339000    /* KHz */
-#define CPU_DVFS_FREQ15_CCI_SB    300000    /* KHz */
+#define CPU_DVFS_FREQ0_CCI_SB	1301000    /* KHz */
+#define CPU_DVFS_FREQ1_CCI_SB	1101000    /* KHz */
+#define CPU_DVFS_FREQ2_CCI_SB	1049000    /* KHz */
+#define CPU_DVFS_FREQ3_CCI_SB	998000    /* KHz */
+#define CPU_DVFS_FREQ4_CCI_SB	946000    /* KHz */
+#define CPU_DVFS_FREQ5_CCI_SB	902000    /* KHz */
+#define CPU_DVFS_FREQ6_CCI_SB	857000    /* KHz */
+#define CPU_DVFS_FREQ7_CCI_SB	813000    /* KHz */
+#define CPU_DVFS_FREQ8_CCI_SB	769000    /* KHz */
+#define CPU_DVFS_FREQ9_CCI_SB	724000    /* KHz */
+#define CPU_DVFS_FREQ10_CCI_SB	658000    /* KHz */
+#define CPU_DVFS_FREQ11_CCI_SB	592000    /* KHz */
+#define CPU_DVFS_FREQ12_CCI_SB	525000    /* KHz */
+#define CPU_DVFS_FREQ13_CCI_SB	459000    /* KHz */
+#define CPU_DVFS_FREQ14_CCI_SB	392000    /* KHz */
+#define CPU_DVFS_FREQ15_CCI_SB	339000    /* KHz */
 
 /* for DVFS OPP table */
 #define CPU_DVFS_VOLT0_VPROC_L_SB    111875         /* 10uV */
@@ -258,22 +258,22 @@
 #define CPU_DVFS_FREQ15_LL_C65T    400000    /* KHz */
 
 /* for DVFS OPP table CCI */
-#define CPU_DVFS_FREQ0_CCI_C65T    1101000    /* KHz */
-#define CPU_DVFS_FREQ1_CCI_C65T    1042000    /* KHz */
-#define CPU_DVFS_FREQ2_CCI_C65T     990000    /* KHz */
-#define CPU_DVFS_FREQ3_CCI_C65T     946000    /* KHz */
-#define CPU_DVFS_FREQ4_CCI_C65T     902000    /* KHz */
-#define CPU_DVFS_FREQ5_CCI_C65T     857000    /* KHz */
-#define CPU_DVFS_FREQ6_CCI_C65T     813000    /* KHz */
-#define CPU_DVFS_FREQ7_CCI_C65T     769000    /* KHz */
-#define CPU_DVFS_FREQ8_CCI_C65T     724000    /* KHz */
-#define CPU_DVFS_FREQ9_CCI_C65T     658000    /* KHz */
-#define CPU_DVFS_FREQ10_CCI_C65T    592000    /* KHz */
-#define CPU_DVFS_FREQ11_CCI_C65T    525000    /* KHz */
-#define CPU_DVFS_FREQ12_CCI_C65T    459000    /* KHz */
-#define CPU_DVFS_FREQ13_CCI_C65T    392000    /* KHz */
-#define CPU_DVFS_FREQ14_CCI_C65T    339000    /* KHz */
-#define CPU_DVFS_FREQ15_CCI_C65T    300000    /* KHz */
+#define CPU_DVFS_FREQ0_CCI_C65T	1301000    /* KHz */
+#define CPU_DVFS_FREQ1_CCI_C65T	1101000    /* KHz */
+#define CPU_DVFS_FREQ2_CCI_C65T	1042000    /* KHz */
+#define CPU_DVFS_FREQ3_CCI_C65T	990000    /* KHz */
+#define CPU_DVFS_FREQ4_CCI_C65T	946000    /* KHz */
+#define CPU_DVFS_FREQ5_CCI_C65T	902000    /* KHz */
+#define CPU_DVFS_FREQ6_CCI_C65T	857000    /* KHz */
+#define CPU_DVFS_FREQ7_CCI_C65T	813000    /* KHz */
+#define CPU_DVFS_FREQ8_CCI_C65T	769000    /* KHz */
+#define CPU_DVFS_FREQ9_CCI_C65T	724000    /* KHz */
+#define CPU_DVFS_FREQ10_CCI_C65T	658000    /* KHz */
+#define CPU_DVFS_FREQ11_CCI_C65T	592000    /* KHz */
+#define CPU_DVFS_FREQ12_CCI_C65T	525000    /* KHz */
+#define CPU_DVFS_FREQ13_CCI_C65T	459000    /* KHz */
+#define CPU_DVFS_FREQ14_CCI_C65T	392000    /* KHz */
+#define CPU_DVFS_FREQ15_CCI_C65T	339000    /* KHz */
 
 /* for DVFS OPP table */
 #define CPU_DVFS_VOLT0_VPROC_L_C65T    111875          /* 10uV */
@@ -365,22 +365,22 @@
 #define CPU_DVFS_FREQ15_LL_C65    300000    /* KHz */
 
 /* for DVFS OPP table CCI */
-#define CPU_DVFS_FREQ0_CCI_C65    1051000    /* KHz */
-#define CPU_DVFS_FREQ1_CCI_C65    1000000    /* KHz */
-#define CPU_DVFS_FREQ2_CCI_C65     955000    /* KHz */
-#define CPU_DVFS_FREQ3_CCI_C65     917000    /* KHz */
-#define CPU_DVFS_FREQ4_CCI_C65     878000    /* KHz */
-#define CPU_DVFS_FREQ5_CCI_C65     840000    /* KHz */
-#define CPU_DVFS_FREQ6_CCI_C65     801000    /* KHz */
-#define CPU_DVFS_FREQ7_CCI_C65     763000    /* KHz */
-#define CPU_DVFS_FREQ8_CCI_C65     724000    /* KHz */
-#define CPU_DVFS_FREQ9_CCI_C65     658000    /* KHz */
-#define CPU_DVFS_FREQ10_CCI_C65    592000    /* KHz */
-#define CPU_DVFS_FREQ11_CCI_C65    525000    /* KHz */
-#define CPU_DVFS_FREQ12_CCI_C65    459000    /* KHz */
-#define CPU_DVFS_FREQ13_CCI_C65    392000    /* KHz */
-#define CPU_DVFS_FREQ14_CCI_C65    339000    /* KHz */
-#define CPU_DVFS_FREQ15_CCI_C65    150000    /* KHz */
+#define CPU_DVFS_FREQ0_CCI_C65	1251000    /* KHz */
+#define CPU_DVFS_FREQ1_CCI_C65	1051000    /* KHz */
+#define CPU_DVFS_FREQ2_CCI_C65	1000000    /* KHz */
+#define CPU_DVFS_FREQ3_CCI_C65	955000    /* KHz */
+#define CPU_DVFS_FREQ4_CCI_C65	917000    /* KHz */
+#define CPU_DVFS_FREQ5_CCI_C65	878000    /* KHz */
+#define CPU_DVFS_FREQ6_CCI_C65	840000    /* KHz */
+#define CPU_DVFS_FREQ7_CCI_C65	801000    /* KHz */
+#define CPU_DVFS_FREQ8_CCI_C65	763000    /* KHz */
+#define CPU_DVFS_FREQ9_CCI_C65	724000    /* KHz */
+#define CPU_DVFS_FREQ10_CCI_C65	658000    /* KHz */
+#define CPU_DVFS_FREQ11_CCI_C65	592000    /* KHz */
+#define CPU_DVFS_FREQ12_CCI_C65	525000    /* KHz */
+#define CPU_DVFS_FREQ13_CCI_C65	459000    /* KHz */
+#define CPU_DVFS_FREQ14_CCI_C65	392000    /* KHz */
+#define CPU_DVFS_FREQ15_CCI_C65	339000    /* KHz */
 
 /* for DVFS OPP table */
 #define CPU_DVFS_VOLT0_VPROC_L_C65    106875          /* 10uV */
@@ -472,22 +472,22 @@
 #define CPU_DVFS_FREQ15_LL_C62    300000    /* KHz */
 
 /* for DVFS OPP table CCI */
-#define CPU_DVFS_FREQ0_CCI_C62    1048000    /* KHz */
-#define CPU_DVFS_FREQ1_CCI_C62     997000    /* KHz */
-#define CPU_DVFS_FREQ2_CCI_C62     953000    /* KHz */
-#define CPU_DVFS_FREQ3_CCI_C62     915000    /* KHz */
-#define CPU_DVFS_FREQ4_CCI_C62     877000    /* KHz */
-#define CPU_DVFS_FREQ5_CCI_C62     839000    /* KHz */
-#define CPU_DVFS_FREQ6_CCI_C62     801000    /* KHz */
-#define CPU_DVFS_FREQ7_CCI_C62     763000    /* KHz */
-#define CPU_DVFS_FREQ8_CCI_C62     724000    /* KHz */
-#define CPU_DVFS_FREQ9_CCI_C62     658000    /* KHz */
-#define CPU_DVFS_FREQ10_CCI_C62    592000    /* KHz */
-#define CPU_DVFS_FREQ11_CCI_C62    525000    /* KHz */
-#define CPU_DVFS_FREQ12_CCI_C62    459000    /* KHz */
-#define CPU_DVFS_FREQ13_CCI_C62    392000    /* KHz */
-#define CPU_DVFS_FREQ14_CCI_C62    339000    /* KHz */
-#define CPU_DVFS_FREQ15_CCI_C62    150000    /* KHz */
+#define CPU_DVFS_FREQ0_CCI_C62	1248000    /* KHz */
+#define CPU_DVFS_FREQ1_CCI_C62	1048000    /* KHz */
+#define CPU_DVFS_FREQ2_CCI_C62	997000    /* KHz */
+#define CPU_DVFS_FREQ3_CCI_C62	953000    /* KHz */
+#define CPU_DVFS_FREQ4_CCI_C62	915000    /* KHz */
+#define CPU_DVFS_FREQ5_CCI_C62	877000    /* KHz */
+#define CPU_DVFS_FREQ6_CCI_C62	839000    /* KHz */
+#define CPU_DVFS_FREQ7_CCI_C62	801000    /* KHz */
+#define CPU_DVFS_FREQ8_CCI_C62	763000    /* KHz */
+#define CPU_DVFS_FREQ9_CCI_C62	724000    /* KHz */
+#define CPU_DVFS_FREQ10_CCI_C62	658000    /* KHz */
+#define CPU_DVFS_FREQ11_CCI_C62	592000    /* KHz */
+#define CPU_DVFS_FREQ12_CCI_C62	525000    /* KHz */
+#define CPU_DVFS_FREQ13_CCI_C62	459000    /* KHz */
+#define CPU_DVFS_FREQ14_CCI_C62	392000    /* KHz */
+#define CPU_DVFS_FREQ15_CCI_C62	339000    /* KHz */
 
 /* for DVFS OPP table */
 #define CPU_DVFS_VOLT0_VPROC_L_C62    106875          /* 10uV */
@@ -579,22 +579,22 @@
 #define CPU_DVFS_FREQ15_LL_C62LY    400000    /* KHz */
 
 /* for DVFS OPP table CCI */
-#define CPU_DVFS_FREQ0_CCI_C62LY    1048000    /* KHz */
-#define CPU_DVFS_FREQ1_CCI_C62LY     997000    /* KHz */
-#define CPU_DVFS_FREQ2_CCI_C62LY     953000    /* KHz */
-#define CPU_DVFS_FREQ3_CCI_C62LY     915000    /* KHz */
-#define CPU_DVFS_FREQ4_CCI_C62LY     877000    /* KHz */
-#define CPU_DVFS_FREQ5_CCI_C62LY     839000    /* KHz */
-#define CPU_DVFS_FREQ6_CCI_C62LY     801000    /* KHz */
-#define CPU_DVFS_FREQ7_CCI_C62LY     763000    /* KHz */
-#define CPU_DVFS_FREQ8_CCI_C62LY     724000    /* KHz */
-#define CPU_DVFS_FREQ9_CCI_C62LY     658000    /* KHz */
-#define CPU_DVFS_FREQ10_CCI_C62LY    592000    /* KHz */
-#define CPU_DVFS_FREQ11_CCI_C62LY    525000    /* KHz */
-#define CPU_DVFS_FREQ12_CCI_C62LY    459000    /* KHz */
-#define CPU_DVFS_FREQ13_CCI_C62LY    392000    /* KHz */
-#define CPU_DVFS_FREQ14_CCI_C62LY    339000    /* KHz */
-#define CPU_DVFS_FREQ15_CCI_C62LY    300000    /* KHz */
+#define CPU_DVFS_FREQ0_CCI_C62LY	1248000    /* KHz */
+#define CPU_DVFS_FREQ1_CCI_C62LY	1048000    /* KHz */
+#define CPU_DVFS_FREQ2_CCI_C62LY	997000    /* KHz */
+#define CPU_DVFS_FREQ3_CCI_C62LY	953000    /* KHz */
+#define CPU_DVFS_FREQ4_CCI_C62LY	915000    /* KHz */
+#define CPU_DVFS_FREQ5_CCI_C62LY	877000    /* KHz */
+#define CPU_DVFS_FREQ6_CCI_C62LY	839000    /* KHz */
+#define CPU_DVFS_FREQ7_CCI_C62LY	801000    /* KHz */
+#define CPU_DVFS_FREQ8_CCI_C62LY	763000    /* KHz */
+#define CPU_DVFS_FREQ9_CCI_C62LY	724000    /* KHz */
+#define CPU_DVFS_FREQ10_CCI_C62LY	658000    /* KHz */
+#define CPU_DVFS_FREQ11_CCI_C62LY	592000    /* KHz */
+#define CPU_DVFS_FREQ12_CCI_C62LY	525000    /* KHz */
+#define CPU_DVFS_FREQ13_CCI_C62LY	459000    /* KHz */
+#define CPU_DVFS_FREQ14_CCI_C62LY	392000    /* KHz */
+#define CPU_DVFS_FREQ15_CCI_C62LY	339000    /* KHz */
 
 /* for DVFS OPP table */
 #define CPU_DVFS_VOLT0_VPROC_L_C62LY    111875           /* 10uV */
@@ -686,22 +686,22 @@
 #define CPU_DVFS_FREQ15_LL_C65R    400000    /* KHz */
 
 /* for DVFS OPP table CCI */
-#define CPU_DVFS_FREQ0_CCI_C65R    1051000    /* KHz */
-#define CPU_DVFS_FREQ1_CCI_C65R    1000000    /* KHz */
-#define CPU_DVFS_FREQ2_CCI_C65R     955000    /* KHz */
-#define CPU_DVFS_FREQ3_CCI_C65R     917000    /* KHz */
-#define CPU_DVFS_FREQ4_CCI_C65R     878000    /* KHz */
-#define CPU_DVFS_FREQ5_CCI_C65R     840000    /* KHz */
-#define CPU_DVFS_FREQ6_CCI_C65R     801000    /* KHz */
-#define CPU_DVFS_FREQ7_CCI_C65R     763000    /* KHz */
-#define CPU_DVFS_FREQ8_CCI_C65R     724000    /* KHz */
-#define CPU_DVFS_FREQ9_CCI_C65R     658000    /* KHz */
-#define CPU_DVFS_FREQ10_CCI_C65R    592000    /* KHz */
-#define CPU_DVFS_FREQ11_CCI_C65R    525000    /* KHz */
-#define CPU_DVFS_FREQ12_CCI_C65R    459000    /* KHz */
-#define CPU_DVFS_FREQ13_CCI_C65R    392000    /* KHz */
-#define CPU_DVFS_FREQ14_CCI_C65R    339000    /* KHz */
-#define CPU_DVFS_FREQ15_CCI_C65R    300000    /* KHz */
+#define CPU_DVFS_FREQ0_CCI_C65R	1251000    /* KHz */
+#define CPU_DVFS_FREQ1_CCI_C65R	1051000    /* KHz */
+#define CPU_DVFS_FREQ2_CCI_C65R	1000000    /* KHz */
+#define CPU_DVFS_FREQ3_CCI_C65R	955000    /* KHz */
+#define CPU_DVFS_FREQ4_CCI_C65R	917000    /* KHz */
+#define CPU_DVFS_FREQ5_CCI_C65R	878000    /* KHz */
+#define CPU_DVFS_FREQ6_CCI_C65R	840000    /* KHz */
+#define CPU_DVFS_FREQ7_CCI_C65R	801000    /* KHz */
+#define CPU_DVFS_FREQ8_CCI_C65R	763000    /* KHz */
+#define CPU_DVFS_FREQ9_CCI_C65R	724000    /* KHz */
+#define CPU_DVFS_FREQ10_CCI_C65R	658000    /* KHz */
+#define CPU_DVFS_FREQ11_CCI_C65R	592000    /* KHz */
+#define CPU_DVFS_FREQ12_CCI_C65R	525000    /* KHz */
+#define CPU_DVFS_FREQ13_CCI_C65R	459000    /* KHz */
+#define CPU_DVFS_FREQ14_CCI_C65R	392000    /* KHz */
+#define CPU_DVFS_FREQ15_CCI_C65R	339000    /* KHz */
 
 /* for DVFS OPP table */
 #define CPU_DVFS_VOLT0_VPROC_L_C65R    111875           /* 10uV */
@@ -793,22 +793,22 @@
 #define CPU_DVFS_FREQ15_LL_C62D    400000    /* KHz */
 
 /* for DVFS OPP table CCI */
-#define CPU_DVFS_FREQ0_CCI_C62D    1048000    /* KHz */
-#define CPU_DVFS_FREQ1_CCI_C62D     997000    /* KHz */
-#define CPU_DVFS_FREQ2_CCI_C62D     953000    /* KHz */
-#define CPU_DVFS_FREQ3_CCI_C62D     915000    /* KHz */
-#define CPU_DVFS_FREQ4_CCI_C62D     877000    /* KHz */
-#define CPU_DVFS_FREQ5_CCI_C62D     839000    /* KHz */
-#define CPU_DVFS_FREQ6_CCI_C62D     801000    /* KHz */
-#define CPU_DVFS_FREQ7_CCI_C62D     763000    /* KHz */
-#define CPU_DVFS_FREQ8_CCI_C62D     724000    /* KHz */
-#define CPU_DVFS_FREQ9_CCI_C62D     658000    /* KHz */
-#define CPU_DVFS_FREQ10_CCI_C62D    592000    /* KHz */
-#define CPU_DVFS_FREQ11_CCI_C62D    525000    /* KHz */
-#define CPU_DVFS_FREQ12_CCI_C62D    459000    /* KHz */
-#define CPU_DVFS_FREQ13_CCI_C62D    392000    /* KHz */
-#define CPU_DVFS_FREQ14_CCI_C62D    339000    /* KHz */
-#define CPU_DVFS_FREQ15_CCI_C62D    300000    /* KHz */
+#define CPU_DVFS_FREQ0_CCI_C62D	1248000    /* KHz */
+#define CPU_DVFS_FREQ1_CCI_C62D	1048000    /* KHz */
+#define CPU_DVFS_FREQ2_CCI_C62D	997000    /* KHz */
+#define CPU_DVFS_FREQ3_CCI_C62D	953000    /* KHz */
+#define CPU_DVFS_FREQ4_CCI_C62D	915000    /* KHz */
+#define CPU_DVFS_FREQ5_CCI_C62D	877000    /* KHz */
+#define CPU_DVFS_FREQ6_CCI_C62D	839000    /* KHz */
+#define CPU_DVFS_FREQ7_CCI_C62D	801000    /* KHz */
+#define CPU_DVFS_FREQ8_CCI_C62D	763000    /* KHz */
+#define CPU_DVFS_FREQ9_CCI_C62D	724000    /* KHz */
+#define CPU_DVFS_FREQ10_CCI_C62D	658000    /* KHz */
+#define CPU_DVFS_FREQ11_CCI_C62D	592000    /* KHz */
+#define CPU_DVFS_FREQ12_CCI_C62D	525000    /* KHz */
+#define CPU_DVFS_FREQ13_CCI_C62D	459000    /* KHz */
+#define CPU_DVFS_FREQ14_CCI_C62D	392000    /* KHz */
+#define CPU_DVFS_FREQ15_CCI_C62D	339000    /* KHz */
 
 /* for DVFS OPP table */
 #define CPU_DVFS_VOLT0_VPROC_L_C62D    111875           /* 10uV */
@@ -900,22 +900,22 @@
 #define CPU_DVFS_FREQ15_LL_C62DLY    400000    /* KHz */
 
 /* for DVFS OPP table CCI */
-#define CPU_DVFS_FREQ0_CCI_C62DLY    1048000    /* KHz */
-#define CPU_DVFS_FREQ1_CCI_C62DLY     997000    /* KHz */
-#define CPU_DVFS_FREQ2_CCI_C62DLY     953000    /* KHz */
-#define CPU_DVFS_FREQ3_CCI_C62DLY     915000    /* KHz */
-#define CPU_DVFS_FREQ4_CCI_C62DLY     877000    /* KHz */
-#define CPU_DVFS_FREQ5_CCI_C62DLY     839000    /* KHz */
-#define CPU_DVFS_FREQ6_CCI_C62DLY     801000    /* KHz */
-#define CPU_DVFS_FREQ7_CCI_C62DLY     763000    /* KHz */
-#define CPU_DVFS_FREQ8_CCI_C62DLY     724000    /* KHz */
-#define CPU_DVFS_FREQ9_CCI_C62DLY     658000    /* KHz */
-#define CPU_DVFS_FREQ10_CCI_C62DLY    592000    /* KHz */
-#define CPU_DVFS_FREQ11_CCI_C62DLY    525000    /* KHz */
-#define CPU_DVFS_FREQ12_CCI_C62DLY    459000    /* KHz */
-#define CPU_DVFS_FREQ13_CCI_C62DLY    392000    /* KHz */
-#define CPU_DVFS_FREQ14_CCI_C62DLY    339000    /* KHz */
-#define CPU_DVFS_FREQ15_CCI_C62DLY    300000    /* KHz */
+#define CPU_DVFS_FREQ0_CCI_C62DLY	1248000    /* KHz */
+#define CPU_DVFS_FREQ1_CCI_C62DLY	1048000    /* KHz */
+#define CPU_DVFS_FREQ2_CCI_C62DLY	997000    /* KHz */
+#define CPU_DVFS_FREQ3_CCI_C62DLY	953000    /* KHz */
+#define CPU_DVFS_FREQ4_CCI_C62DLY	915000    /* KHz */
+#define CPU_DVFS_FREQ5_CCI_C62DLY	877000    /* KHz */
+#define CPU_DVFS_FREQ6_CCI_C62DLY	839000    /* KHz */
+#define CPU_DVFS_FREQ7_CCI_C62DLY	801000    /* KHz */
+#define CPU_DVFS_FREQ8_CCI_C62DLY	763000    /* KHz */
+#define CPU_DVFS_FREQ9_CCI_C62DLY	724000    /* KHz */
+#define CPU_DVFS_FREQ10_CCI_C62DLY	658000    /* KHz */
+#define CPU_DVFS_FREQ11_CCI_C62DLY	592000    /* KHz */
+#define CPU_DVFS_FREQ12_CCI_C62DLY	525000    /* KHz */
+#define CPU_DVFS_FREQ13_CCI_C62DLY	459000    /* KHz */
+#define CPU_DVFS_FREQ14_CCI_C62DLY	392000    /* KHz */
+#define CPU_DVFS_FREQ15_CCI_C62DLY	339000    /* KHz */
 
 /* for DVFS OPP table */
 #define CPU_DVFS_VOLT0_VPROC_L_C62DLY    111875           /* 10uV */
@@ -1007,22 +1007,22 @@
 #define CPU_DVFS_FREQ15_LL_C65OD    400000    /* KHz */
 
 /* for DVFS OPP table CCI */
-#define CPU_DVFS_FREQ0_CCI_C65OD    1051000    /* KHz */
-#define CPU_DVFS_FREQ1_CCI_C65OD    1000000    /* KHz */
-#define CPU_DVFS_FREQ2_CCI_C65OD     955000    /* KHz */
-#define CPU_DVFS_FREQ3_CCI_C65OD     917000    /* KHz */
-#define CPU_DVFS_FREQ4_CCI_C65OD     878000    /* KHz */
-#define CPU_DVFS_FREQ5_CCI_C65OD     840000    /* KHz */
-#define CPU_DVFS_FREQ6_CCI_C65OD     801000    /* KHz */
-#define CPU_DVFS_FREQ7_CCI_C65OD     763000    /* KHz */
-#define CPU_DVFS_FREQ8_CCI_C65OD     724000    /* KHz */
-#define CPU_DVFS_FREQ9_CCI_C65OD     658000    /* KHz */
-#define CPU_DVFS_FREQ10_CCI_C65OD    592000    /* KHz */
-#define CPU_DVFS_FREQ11_CCI_C65OD    525000    /* KHz */
-#define CPU_DVFS_FREQ12_CCI_C65OD    459000    /* KHz */
-#define CPU_DVFS_FREQ13_CCI_C65OD    392000    /* KHz */
-#define CPU_DVFS_FREQ14_CCI_C65OD    339000    /* KHz */
-#define CPU_DVFS_FREQ15_CCI_C65OD    300000    /* KHz */
+#define CPU_DVFS_FREQ0_CCI_C65OD	1251000    /* KHz */
+#define CPU_DVFS_FREQ1_CCI_C65OD	1051000    /* KHz */
+#define CPU_DVFS_FREQ2_CCI_C65OD	1000000    /* KHz */
+#define CPU_DVFS_FREQ3_CCI_C65OD	955000    /* KHz */
+#define CPU_DVFS_FREQ4_CCI_C65OD	917000    /* KHz */
+#define CPU_DVFS_FREQ5_CCI_C65OD	878000    /* KHz */
+#define CPU_DVFS_FREQ6_CCI_C65OD	840000    /* KHz */
+#define CPU_DVFS_FREQ7_CCI_C65OD	801000    /* KHz */
+#define CPU_DVFS_FREQ8_CCI_C65OD	763000    /* KHz */
+#define CPU_DVFS_FREQ9_CCI_C65OD	724000    /* KHz */
+#define CPU_DVFS_FREQ10_CCI_C65OD	658000    /* KHz */
+#define CPU_DVFS_FREQ11_CCI_C65OD	592000    /* KHz */
+#define CPU_DVFS_FREQ12_CCI_C65OD	525000    /* KHz */
+#define CPU_DVFS_FREQ13_CCI_C65OD	459000    /* KHz */
+#define CPU_DVFS_FREQ14_CCI_C65OD	392000    /* KHz */
+#define CPU_DVFS_FREQ15_CCI_C65OD	339000    /* KHz */
 
 /* for DVFS OPP table */
 #define CPU_DVFS_VOLT0_VPROC_L_C65OD    120000           /* 10uV */
@@ -1115,22 +1115,22 @@
 #define CPU_DVFS_FREQ15_LL_C65X    400000    /* KHz */
 
 /* for DVFS OPP table CCI */
-#define CPU_DVFS_FREQ0_CCI_C65X    1048000    /* KHz */
-#define CPU_DVFS_FREQ1_CCI_C65X     997000    /* KHz */
-#define CPU_DVFS_FREQ2_CCI_C65X     953000    /* KHz */
-#define CPU_DVFS_FREQ3_CCI_C65X     915000    /* KHz */
-#define CPU_DVFS_FREQ4_CCI_C65X     877000    /* KHz */
-#define CPU_DVFS_FREQ5_CCI_C65X     839000    /* KHz */
-#define CPU_DVFS_FREQ6_CCI_C65X     801000    /* KHz */
-#define CPU_DVFS_FREQ7_CCI_C65X     763000    /* KHz */
-#define CPU_DVFS_FREQ8_CCI_C65X     724000    /* KHz */
-#define CPU_DVFS_FREQ9_CCI_C65X     658000    /* KHz */
-#define CPU_DVFS_FREQ10_CCI_C65X    592000    /* KHz */
-#define CPU_DVFS_FREQ11_CCI_C65X    525000    /* KHz */
-#define CPU_DVFS_FREQ12_CCI_C65X    459000    /* KHz */
-#define CPU_DVFS_FREQ13_CCI_C65X    392000    /* KHz */
-#define CPU_DVFS_FREQ14_CCI_C65X    339000    /* KHz */
-#define CPU_DVFS_FREQ15_CCI_C65X    300000    /* KHz */
+#define CPU_DVFS_FREQ0_CCI_C65X	1248000    /* KHz */
+#define CPU_DVFS_FREQ1_CCI_C65X	1048000    /* KHz */
+#define CPU_DVFS_FREQ2_CCI_C65X	997000    /* KHz */
+#define CPU_DVFS_FREQ3_CCI_C65X	953000    /* KHz */
+#define CPU_DVFS_FREQ4_CCI_C65X	915000    /* KHz */
+#define CPU_DVFS_FREQ5_CCI_C65X	877000    /* KHz */
+#define CPU_DVFS_FREQ6_CCI_C65X	839000    /* KHz */
+#define CPU_DVFS_FREQ7_CCI_C65X	801000    /* KHz */
+#define CPU_DVFS_FREQ8_CCI_C65X	763000    /* KHz */
+#define CPU_DVFS_FREQ9_CCI_C65X	724000    /* KHz */
+#define CPU_DVFS_FREQ10_CCI_C65X	658000    /* KHz */
+#define CPU_DVFS_FREQ11_CCI_C65X	592000    /* KHz */
+#define CPU_DVFS_FREQ12_CCI_C65X	525000    /* KHz */
+#define CPU_DVFS_FREQ13_CCI_C65X	459000    /* KHz */
+#define CPU_DVFS_FREQ14_CCI_C65X	392000    /* KHz */
+#define CPU_DVFS_FREQ15_CCI_C65X	339000    /* KHz */
 
 /* for DVFS OPP table */
 #define CPU_DVFS_VOLT0_VPROC_L_C65X    120000           /* 10uV */

@@ -209,10 +209,14 @@ static unsigned int _calc_new_cci_opp_idx(struct mt_cpu_dvfs *p,
 	new_cci_opp_idx =
 	_search_available_freq_idx_under_v(p_cci, *target_cci_volt);
 
-	if (READ_ONCE(sashimiplus_touch_boost) && new_cci_opp_idx > 0 && new_cci_opp_idx < 12) {
-		new_cci_opp_idx--;
-		*target_cci_volt = MAX(*target_cci_volt,
-			cpu_dvfs_get_volt_by_idx(p_cci, new_cci_opp_idx));
+	if (READ_ONCE(sashimiplus_cci_boost)) {
+		if (new_cci_opp_idx > 0 && new_cci_opp_idx < 13) {
+			new_cci_opp_idx--;
+			*target_cci_volt = MAX(*target_cci_volt,
+				cpu_dvfs_get_volt_by_idx(p_cci, new_cci_opp_idx));
+		}
+	} else if (new_cci_opp_idx == 0) {
+		new_cci_opp_idx = 1;
 	}
 
 	cpufreq_ver("target_cci_volt = %u, target_cci_freq = %u\n",
