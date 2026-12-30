@@ -407,7 +407,7 @@ firmware_class.path=/vendor/firmware";
 				arm,psci-suspend-param = <0x00000001>;
 				entry-latency-us = <150>;
 				exit-latency-us = <150>;
-				min-residency-us = <400>;
+				min-residency-us = <800>;
 			};
 
 			MCDI_CPU: mcdi-cpu {
@@ -415,7 +415,7 @@ firmware_class.path=/vendor/firmware";
 				arm,psci-suspend-param = <0x00010001>;
 				entry-latency-us = <150>;
 				exit-latency-us = <150>;
-				min-residency-us = <400>;
+				min-residency-us = <800>;
 			};
 
 			MCDI_CLUSTER: mcdi-cluster {
@@ -423,7 +423,7 @@ firmware_class.path=/vendor/firmware";
 				arm,psci-suspend-param = <0x01010001>;
 				entry-latency-us = <150>;
 				exit-latency-us = <150>;
-				min-residency-us = <400>;
+				min-residency-us = <800>;
 			};
 
 			SODI: sodi {
@@ -431,7 +431,7 @@ firmware_class.path=/vendor/firmware";
 				arm,psci-suspend-param = <0x01010002>;
 				entry-latency-us = <350>;
 				exit-latency-us = <450>;
-				min-residency-us = <900>;
+				min-residency-us = <1600>;
 			};
 
 			SODI3: sodi3 {
@@ -439,7 +439,7 @@ firmware_class.path=/vendor/firmware";
 				arm,psci-suspend-param = <0x01010003>;
 				entry-latency-us = <350>;
 				exit-latency-us = <450>;
-				min-residency-us = <900>;
+				min-residency-us = <1600>;
 			};
 
 			DPIDLE: dpidle {
@@ -447,7 +447,7 @@ firmware_class.path=/vendor/firmware";
 				arm,psci-suspend-param = <0x01010004>;
 				entry-latency-us = <350>;
 				exit-latency-us = <450>;
-				min-residency-us = <900>;
+				min-residency-us = <1600>;
 			};
 
 			SUSPEND: suspend {
@@ -455,7 +455,7 @@ firmware_class.path=/vendor/firmware";
 				arm,psci-suspend-param = <0x01010005>;
 				entry-latency-us = <350>;
 				exit-latency-us = <450>;
-				min-residency-us = <900>;
+				min-residency-us = <1600>;
 			};
 		};
 	};
