@@ -277,10 +277,6 @@ int32_t nvt_spi_read_xdata(uint8_t offset, uint8_t *dst, uint16_t payload_len);
 int32_t nvt_spi_read_xdata_page(uint32_t addr, uint8_t *dst, uint16_t payload_len);
 int32_t nvt_write_addr_pair(uint32_t addr1, uint8_t data1,
 			    uint32_t addr2, uint8_t data2);
-int32_t nvt_spi_read_xdata_page(uint32_t addr, uint8_t *dst, uint16_t payload_len);
-int32_t nvt_write_addr_pair(uint32_t addr1, uint8_t data1,
-			    uint32_t addr2, uint8_t data2);
-int32_t nvt_spi_write_sram(uint8_t offset, const uint8_t *data, uint32_t len, u32 speed_hz);
 int32_t nvt_spi_write_sram_page(uint32_t sram_addr, const uint8_t *data, uint32_t len, u32 speed_hz);
 
 

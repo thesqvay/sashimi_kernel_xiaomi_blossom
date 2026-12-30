@@ -132,7 +132,7 @@ int32_t nvt_change_mode(uint8_t mode)
 	if (mode == NORMAL_MODE) {
 		int retry;
 
-		for (retry = 0; retry < 100; retry++) {
+		for (retry = 0; retry < 20; retry++) {
 			int32_t r;
 			if (retry < 2)
 				udelay(25);

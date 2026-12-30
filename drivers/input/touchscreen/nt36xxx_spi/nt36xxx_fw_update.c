@@ -40,7 +40,6 @@
 extern touchscreen_usb_plugin_data_t g_touchscreen_usb_pulgin;
 #endif
 
-struct timeval start, end;
 const struct firmware *fw_entry = NULL;
 static size_t fw_need_write_size = 0;
 static uint8_t *fwbuf = NULL;
@@ -215,10 +214,7 @@ static int32_t nvt_bin_header_parser(const u8 *fwdata, size_t fwsize)
 					return -EINVAL;
 				}
 			} //ts->hw_crc
-			if (list == 0)
-				sprintf(bin_map[list].name, "ILM");
-			else if (list == 1)
-				sprintf(bin_map[list].name, "DLM");
+			snprintf(bin_map[list].name, sizeof(bin_map[list].name), list == 0 ? "ILM" : "DLM");
 		}
 
 		/*
@@ -243,12 +239,10 @@ static int32_t nvt_bin_header_parser(const u8 *fwdata, size_t fwsize)
 					return -EINVAL;
 				}
 			} //ts->hw_crc
-			/* detect header end to protect parser function */
-			if ((bin_map[list].BIN_addr == 0) && (bin_map[list].size != 0)) {
-				sprintf(bin_map[list].name, "Header");
-			} else {
-				sprintf(bin_map[list].name, "Info-%u", (unsigned int)(list - ilm_dlm_num));
-			}
+			if ((bin_map[list].BIN_addr == 0) && (bin_map[list].size != 0))
+				snprintf(bin_map[list].name, sizeof(bin_map[list].name), "Header");
+			else
+				snprintf(bin_map[list].name, sizeof(bin_map[list].name), "Info-%u", (unsigned int)(list - ilm_dlm_num));
 		}
 
 		/*
@@ -273,7 +267,7 @@ static int32_t nvt_bin_header_parser(const u8 *fwdata, size_t fwsize)
 					return -EINVAL;
 				}
 			} //ts->hw_crc
-			sprintf(bin_map[list].name, "Overlay-%u", (unsigned int)(list - ilm_dlm_num - info_sec_num));
+			snprintf(bin_map[list].name, sizeof(bin_map[list].name), "Overlay-%u", (unsigned int)(list - ilm_dlm_num - info_sec_num));
 		}
 
 		/* BIN size error detect */
@@ -596,8 +590,8 @@ static int32_t nvt_write_firmware(const u8 *fwdata, size_t fwsize, u32 speed_hz)
 		/* ignore reserved partition (Reserved Partition size is zero) */
 		if (!size)
 			continue;
-		else
-			size = size +1;
+		if ((BIN_addr + size + 1) <= fwsize)
+			size = size + 1;
 
 		/* write data to SRAM */
 		ret = nvt_write_sram(fwdata, SRAM_addr, size, BIN_addr, speed_hz);
@@ -782,19 +776,10 @@ unsigned int spi_flash_speed_x10 = 1000;
 static unsigned int fw_crc_fail_streak;
 
 extern atomic_t recovery_in_progress;
-s64 nvt_last_fw_rst_us;
-s64 nvt_last_fw_sram_us;
-s64 nvt_last_fw_crc_us;
-s64 nvt_last_fw_boot_us;
-s64 nvt_last_fw_init_us;
 
 static int32_t nvt_download_firmware_hw_crc(void)
 {
 	uint8_t retry = 0;
-	bool log_fw = unlikely(READ_ONCE(debug_logs)) || atomic_read(&recovery_in_progress);
-	ktime_t t0 = log_fw ? ktime_get() : 0;
-	ktime_t ts_step = t0;
-	s64 rst_us = 0, sram_us = 0, crc_us = 0, boot_us = 0, init_us = 0;
 	int32_t ret = 0;
 	u32 orig_speed_hz = ts->client->max_speed_hz;
 	u32 target_x10 = READ_ONCE(spi_flash_speed_x10);
@@ -802,7 +787,6 @@ static int32_t nvt_download_firmware_hw_crc(void)
 
 	u32 xfer_speed_hz = target_hz ? target_hz : orig_speed_hz;
 
-	do_gettimeofday(&start);
 
 	while (1) {
 		if (retry > 0) {
@@ -831,18 +815,14 @@ static int32_t nvt_download_firmware_hw_crc(void)
 		}
 
 		/* bootloader reset to reset MCU */
-		if (log_fw) ts_step = ktime_get();
 		ret = nvt_bootloader_reset();
 		if (ret < 0)
 			goto fail;
 
-		if (log_fw) rst_us = ktime_us_delta(ktime_get(), ts_step);
 		/* Start to write firmware process at boosted SPI clock */
-		if (log_fw) ts_step = ktime_get();
 		ret = nvt_write_firmware(fw_entry->data, fw_entry->size, xfer_speed_hz);
 
 
-		if (log_fw) sram_us = ktime_us_delta(ktime_get(), ts_step);
 		if (ret) {
 			NVT_ERR("Write_Firmware failed. (%d)\n", ret);
 			goto fail;
@@ -856,7 +836,6 @@ static int32_t nvt_download_firmware_hw_crc(void)
 #endif
 
 		/* set ilm & dlm reg bank */
-		if (log_fw) ts_step = ktime_get();
 		ret = nvt_set_bld_hw_crc();
 		if (ret < 0)
 			goto fail;
@@ -871,31 +850,12 @@ static int32_t nvt_download_firmware_hw_crc(void)
 		if (ret < 0)
 			goto fail;
 
-		if (log_fw) crc_us = ktime_us_delta(ktime_get(), ts_step);
 		/* Set Boot Ready Bit */
-		if (log_fw) ts_step = ktime_get();
 		ret = nvt_boot_ready();
 		if (ret < 0)
 			goto fail;
 
-		if (log_fw) boot_us = ktime_us_delta(ktime_get(), ts_step);
-		if (log_fw) ts_step = ktime_get();
 		ret = nvt_check_fw_reset_state(RESET_STATE_INIT);
-		if (log_fw) {
-			ktime_t t_end = ktime_get();
-			init_us = ktime_us_delta(t_end, ts_step);
-			WRITE_ONCE(nvt_last_fw_rst_us, rst_us);
-			WRITE_ONCE(nvt_last_fw_sram_us, sram_us);
-			WRITE_ONCE(nvt_last_fw_crc_us, crc_us);
-			WRITE_ONCE(nvt_last_fw_boot_us, boot_us);
-			WRITE_ONCE(nvt_last_fw_init_us, init_us);
-			if (!atomic_read(&recovery_in_progress))
-				NVT_LOG("fw_dl(us): tot=%lld rst=%lld sram=%lld crc=%lld boot=%lld init=%lld ret=%d retry=%u\n",
-					(long long)ktime_us_delta(t_end, t0),
-					(long long)rst_us, (long long)sram_us,
-					(long long)crc_us, (long long)boot_us,
-					(long long)init_us, ret, retry);
-		}
 		if (ret) {
 			NVT_ERR("nvt_check_fw_reset_state failed. (%d)\n", ret);
 			goto fail;
@@ -914,7 +874,6 @@ fail:
 	if (ret == 0)
 		fw_crc_fail_streak = 0;
 
-	do_gettimeofday(&end);
 
 	return ret;
 }
@@ -937,7 +896,6 @@ static int32_t nvt_download_firmware(void)
 
 	u32 xfer_speed_hz = target_hz ? target_hz : orig_speed_hz;
 
-	do_gettimeofday(&start);
 
 	while (1) {
 		if (retry > 0) {
@@ -1008,7 +966,6 @@ fail:
 	if (ret == 0)
 		fw_crc_fail_streak = 0;
 
-	do_gettimeofday(&end);
 
 	return ret;
 }
@@ -1023,6 +980,7 @@ return:
 static int32_t nvt_update_firmware_internal(char *firmware_name, bool read_info)
 {
 	int32_t ret = 0;
+	ktime_t t0 = unlikely(READ_ONCE(debug_logs)) ? ktime_get() : 0;
 
 	ret = update_firmware_request(firmware_name);
 	if (ret) {
@@ -1045,10 +1003,9 @@ static int32_t nvt_update_firmware_internal(char *firmware_name, bool read_info)
 		goto download_fail;
 	}
 
-	if (READ_ONCE(debug_logs))
-		if (!atomic_read(&recovery_in_progress))
-			NVT_LOG("Update firmware success! <%ld us>\n",
-			(end.tv_sec - start.tv_sec)*1000000L + (end.tv_usec - start.tv_usec));
+	if (READ_ONCE(debug_logs) && !atomic_read(&recovery_in_progress))
+		NVT_LOG("Update firmware success! <%lld us>\n",
+			(long long)ktime_us_delta(ktime_get(), t0));
 
 	if (ts->hw_crc) {
 		ret = nvt_set_page(ts->mmap->EVENT_BUF_ADDR);
