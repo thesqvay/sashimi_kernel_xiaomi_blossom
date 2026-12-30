@@ -281,7 +281,11 @@ void sashimiplus_apply_touch_boost(bool enable)
 			target_freq[i].min = enable ?
 				mt_cpufreq_get_freq_by_idx(i, touch_boost_opp) : -1;
 	}
-	if (!enable) {
+	if (enable) {
+#ifdef CONFIG_MTK_SCHED_EXTENSION
+		update_eas_uclamp_min(EAS_UCLAMP_KIR_TOUCH, CGROUP_TA, touch_boost_value);
+#endif
+	} else {
 		disable_touch_boost_timer();
 #ifdef CONFIG_MTK_SCHED_EXTENSION
 		update_eas_uclamp_min(EAS_UCLAMP_KIR_TOUCH, CGROUP_TA, 0);
