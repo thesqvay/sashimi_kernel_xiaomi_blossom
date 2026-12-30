@@ -274,8 +274,8 @@ void sashimiplus_apply_touch_boost(bool enable)
 	mutex_lock(&notify_lock);
 	usrtch_dbg = !enable;
 	touch_boost_value = enable ? 65 : 0;
-	touch_boost_opp = enable ? 0 : TOUCH_BOOST_OPP;
-	touch_boost_duration = enable ? 150000000ULL : TOUCH_TIMEOUT_NSEC;
+	touch_boost_opp = enable ? 3 : TOUCH_BOOST_OPP;
+	touch_boost_duration = enable ? 100000000ULL : TOUCH_TIMEOUT_NSEC;
 	if (target_freq) {
 		for (i = 0; i < perfmgr_clusters; i++)
 			target_freq[i].min = enable ?
@@ -308,8 +308,8 @@ int init_utch(struct proc_dir_entry *parent)
 	touch_boost_value = READ_ONCE(sashimiplus_touch_boost) ? 65 : 0;
 
 	touch_event = 2;
-	touch_boost_opp = READ_ONCE(sashimiplus_touch_boost) ? 0 : TOUCH_BOOST_OPP;
-	touch_boost_duration = READ_ONCE(sashimiplus_touch_boost) ? 150000000ULL : TOUCH_TIMEOUT_NSEC;
+	touch_boost_opp = READ_ONCE(sashimiplus_touch_boost) ? 3 : TOUCH_BOOST_OPP;
+	touch_boost_duration = READ_ONCE(sashimiplus_touch_boost) ? 100000000ULL : TOUCH_TIMEOUT_NSEC;
 	active_time = TOUCH_FSTB_ACTIVE_US;
 
 	target_freq = kcalloc(perfmgr_clusters,
