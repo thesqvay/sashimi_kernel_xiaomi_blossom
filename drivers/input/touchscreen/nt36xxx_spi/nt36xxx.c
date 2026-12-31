@@ -1550,7 +1550,9 @@ static struct delayed_work nvt_diff_check_work;
 static struct workqueue_struct *nvt_diff_check_wq;
 
 static bool drift_monitor_enable = true;
-static bool adc_phase_align = true;
+extern void mtkfb_waitVsync(void);
+extern void mtkfb_waitVsync(void);
+static unsigned int adc_phase_align = 1;
 static u32 adc_phase_offset_us;
 static ktime_t adc_phase_anchor_ts;
 static u32 adc_stat_total;
@@ -1609,24 +1611,22 @@ static ssize_t drift_monitor_enable_store(struct kobject *kobj, struct kobj_attr
 
 static ssize_t adc_phase_align_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
 {
-	return scnprintf(buf, PAGE_SIZE, "%d\n", READ_ONCE(adc_phase_align) ? 1 : 0);
+	return scnprintf(buf, PAGE_SIZE, "%u\n", READ_ONCE(adc_phase_align));
 }
 
 static ssize_t adc_phase_align_store(struct kobject *kobj, struct kobj_attribute *attr, const char *buf, size_t count)
 {
-	bool val;
-	int ret = kstrtobool(buf, &val);
-	if (ret)
-		return ret;
+	unsigned int val;
+	int ret = kstrtouint(buf, 0, &val);
+	if (ret || val > 2)
+		return ret ? ret : -EINVAL;
 	WRITE_ONCE(adc_phase_align, val);
-	if (!val) {
-		WRITE_ONCE(adc_phase_offset_us, 0);
-		WRITE_ONCE(adc_phase_anchor_ts, 0);
-		WRITE_ONCE(adc_stat_total, 0);
-		WRITE_ONCE(adc_stat_hits, 0);
-		WRITE_ONCE(adc_stat_streak, 0);
-		WRITE_ONCE(adc_stat_ema_us, 0);
-	}
+	WRITE_ONCE(adc_phase_offset_us, 0);
+	WRITE_ONCE(adc_phase_anchor_ts, 0);
+	WRITE_ONCE(adc_stat_total, 0);
+	WRITE_ONCE(adc_stat_hits, 0);
+	WRITE_ONCE(adc_stat_streak, 0);
+	WRITE_ONCE(adc_stat_ema_us, 0);
 	return count;
 }
 
@@ -1638,9 +1638,11 @@ static ssize_t adc_stats_show(struct kobject *kobj, struct kobj_attribute *attr,
 	u32 tot = READ_ONCE(adc_stat_total);
 	u32 hits = READ_ONCE(adc_stat_hits);
 	u32 pct = tot ? (hits * 100U) / tot : 0;
+	u32 mode = READ_ONCE(adc_phase_align);
+	const char *mname = (mode == 2) ? "hw_vsync" : (mode == 1 ? "soft_pll" : "off");
 	return scnprintf(buf, PAGE_SIZE,
-			 "align=%d\nhits=%u/%u (%u%%)\nstreak=%u (best=%u)\nphase_offset_us=%u\navg_adc_us=%u\n",
-			 READ_ONCE(adc_phase_align) ? 1 : 0, hits, tot, pct,
+			 "mode=%u (%s)\nhits=%u/%u (%u%%)\nstreak=%u (best=%u)\nphase_offset_us=%u\navg_adc_us=%u\n",
+			 mode, mname, hits, tot, pct,
 			 READ_ONCE(adc_stat_streak), READ_ONCE(adc_stat_best_streak),
 			 READ_ONCE(adc_phase_offset_us), READ_ONCE(adc_stat_ema_us));
 }
@@ -1864,12 +1866,6 @@ static int nvt_do_fw_recovery(bool reset_first)
 	}
 	WRITE_ONCE(last_fw_recovery_jiffies, jiffies);
 	WRITE_ONCE(recovery_backoff_ms, ret ? min(recovery_backoff_ms * 2U, 2000U) : 100U);
-#if NVT_TOUCH_DIFF_CHECK
-	if (ret == 0) {
-		WRITE_ONCE(adc_phase_anchor_ts, 0);
-		WRITE_ONCE(adc_phase_offset_us, 0);
-	}
-#endif
 out_unlock:
 	mutex_unlock(&ts->lock);
 
@@ -2032,6 +2028,7 @@ static int nvt_read_diff_frame_locked(uint8_t *out_pipe, s64 *out_adc_us)
 
 	{
 		ktime_t now = ktime_get();
+		u32 mode = READ_ONCE(adc_phase_align);
 		u32 cur_off = READ_ONCE(adc_phase_offset_us);
 		u32 new_off = cur_off;
 		u32 tot = READ_ONCE(adc_stat_total) + 1;
@@ -2056,26 +2053,24 @@ static int nvt_read_diff_frame_locked(uint8_t *out_pipe, s64 *out_adc_us)
 			WRITE_ONCE(adc_stat_streak, 0);
 		}
 
-		if (READ_ONCE(adc_phase_align)) {
+		if (mode == 1) {
 			WRITE_ONCE(adc_phase_anchor_ts, now);
-			if (cur_off == 0) {
-				new_off = 13184U;
+			if (!is_hit) {
+				u32 miss = (u32)min_t(s64, *out_adc_us - 3100, 15899);
+				new_off = (cur_off + miss) % 15900U;
 				WRITE_ONCE(adc_phase_offset_us, new_off);
-			} else if (!is_hit) {
-				new_off = (cur_off + 1500U) % 16684U;
+			} else if (*out_adc_us > 3600) {
+				u32 trim = (u32)(*out_adc_us - 3200) / 2;
+				new_off = (cur_off + trim) % 15900U;
 				WRITE_ONCE(adc_phase_offset_us, new_off);
 			}
 		}
 
 		if (unlikely(READ_ONCE(debug_logs))) {
 			u32 pct = (hits * 100U) / tot;
-			if (is_hit)
-				NVT_LOG("adc_brain [HIT] adc=%lldus (err=%+lldus) | off=%uus | streak=%u hit_rate=%u%% (%u/%u)\n",
-					(long long)*out_adc_us, (long long)(*out_adc_us - 3200),
-					cur_off, streak, pct, hits, tot);
-			else
-				NVT_LOG("adc_brain [MISS] adc=%lldus -> off=%u->%uus | hit_rate=%u%% (%u/%u)\n",
-					(long long)*out_adc_us, cur_off, new_off, pct, hits, tot);
+			NVT_LOG("adc_brain [%s] m=%u adc=%lldus | off=%u->%uus | streak=%u hit_rate=%u%% (%u/%u)\n",
+				is_hit ? "HIT" : "MISS", mode, (long long)*out_adc_us,
+				cur_off, new_off, streak, pct, hits, tot);
 		}
 	}
 
@@ -2186,24 +2181,31 @@ static void nvt_diff_check_func(struct work_struct *work)
 	if (!nvt_can_poll_diff())
 		return;
 
-	if (READ_ONCE(adc_phase_align)) {
-		ktime_t anchor = READ_ONCE(adc_phase_anchor_ts);
-		u32 off = READ_ONCE(adc_phase_offset_us);
-		if (anchor > 0 && off > 0) {
-			s64 elapsed = ktime_us_delta(ktime_get(), anchor);
-			if (elapsed > 0) {
-				u32 cur_phase = (u32)(elapsed % 16684LL);
-				u32 wait_us = (off >= cur_phase) ? (off - cur_phase) : (16684U - cur_phase + off);
-				if (wait_us > 150 && wait_us < 16500) {
-					if (unlikely(log_sum))
-						NVT_LOG("adc_brain [WAIT] phase=%uus -> off=%uus (sleep=%uus)\n",
-							cur_phase, off, wait_us);
-					usleep_range(wait_us, wait_us + 150);
+	{
+		u32 mode = READ_ONCE(adc_phase_align);
+		if (mode == 2) {
+			mtkfb_waitVsync();
+			if (!nvt_can_poll_diff())
+				return;
+		} else if (mode == 1) {
+			ktime_t anchor = READ_ONCE(adc_phase_anchor_ts);
+			u32 off = READ_ONCE(adc_phase_offset_us);
+			if (anchor > 0 && off > 0) {
+				s64 elapsed = ktime_us_delta(ktime_get(), anchor);
+				if (elapsed > 0) {
+					u32 cur_phase = (u32)(elapsed % 15900LL);
+					u32 wait_us = (off >= cur_phase) ? (off - cur_phase) : (15900U - cur_phase + off);
+					if (wait_us > 150 && wait_us < 15750) {
+						if (unlikely(log_sum))
+							NVT_LOG("adc_brain [WAIT] phase=%uus -> off=%uus (sleep=%uus)\n",
+								cur_phase, off, wait_us);
+						usleep_range(wait_us, wait_us + 150);
+					}
 				}
 			}
+			if (!nvt_can_poll_diff())
+				return;
 		}
-		if (!nvt_can_poll_diff())
-			return;
 	}
 
 	t0 = ktime_get();
@@ -2482,8 +2484,6 @@ static int32_t nvt_process_touch_packet_locked(void)
 #if NVT_TOUCH_DIFF_CHECK
 	{
 		int prev_fingers = atomic_xchg(&active_fingers, finger_cnt);
-		if (finger_cnt > 0 && READ_ONCE(adc_phase_align))
-			WRITE_ONCE(adc_phase_anchor_ts, ktime_get());
 
 		if (nvt_diff_check_wq) {
 			if (prev_fingers == 0 && finger_cnt > 0)
