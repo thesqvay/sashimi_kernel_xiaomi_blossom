@@ -2058,9 +2058,11 @@ static int nvt_read_diff_frame_locked(uint8_t *out_pipe, s64 *out_adc_us)
 
 		if (READ_ONCE(adc_phase_align)) {
 			WRITE_ONCE(adc_phase_anchor_ts, now);
-			if (!is_hit) {
-				u32 miss = (u32)min_t(s64, *out_adc_us - 3000, 16666);
-				new_off = (cur_off + miss) % 16667U;
+			if (cur_off == 0) {
+				new_off = 13184U;
+				WRITE_ONCE(adc_phase_offset_us, new_off);
+			} else if (!is_hit) {
+				new_off = (cur_off + 1500U) % 16684U;
 				WRITE_ONCE(adc_phase_offset_us, new_off);
 			}
 		}
@@ -2190,8 +2192,8 @@ static void nvt_diff_check_func(struct work_struct *work)
 		if (anchor > 0 && off > 0) {
 			s64 elapsed = ktime_us_delta(ktime_get(), anchor);
 			if (elapsed > 0) {
-				u32 cur_phase = (u32)(elapsed % 16667LL);
-				u32 wait_us = (off >= cur_phase) ? (off - cur_phase) : (16667U - cur_phase + off);
+				u32 cur_phase = (u32)(elapsed % 16684LL);
+				u32 wait_us = (off >= cur_phase) ? (off - cur_phase) : (16684U - cur_phase + off);
 				if (wait_us > 150 && wait_us < 16500) {
 					if (unlikely(log_sum))
 						NVT_LOG("adc_brain [WAIT] phase=%uus -> off=%uus (sleep=%uus)\n",
@@ -2480,6 +2482,8 @@ static int32_t nvt_process_touch_packet_locked(void)
 #if NVT_TOUCH_DIFF_CHECK
 	{
 		int prev_fingers = atomic_xchg(&active_fingers, finger_cnt);
+		if (finger_cnt > 0 && READ_ONCE(adc_phase_align))
+			WRITE_ONCE(adc_phase_anchor_ts, ktime_get());
 
 		if (nvt_diff_check_wq) {
 			if (prev_fingers == 0 && finger_cnt > 0)
