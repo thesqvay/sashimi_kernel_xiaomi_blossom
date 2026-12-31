@@ -880,9 +880,15 @@ int32_t nvt_check_fw_status_nopage(void)
 	return __nvt_check_fw_status_poll(500, 5800, 6200, 300, 350);
 }
 
+
+static unsigned int adc_first_wait_us = 2500;
+static unsigned int adc_poll_wait_us = 450;
+
 static int32_t nvt_check_fw_status_nopage_fast(void)
 {
-	return __nvt_check_fw_status_poll(100, 2500, 3000, 450, 550);
+	unsigned int first_us = clamp_t(unsigned int, READ_ONCE(adc_first_wait_us), 50U, 15000U);
+	unsigned int poll_us = clamp_t(unsigned int, READ_ONCE(adc_poll_wait_us), 50U, 5000U);
+	return __nvt_check_fw_status_poll(100, first_us, first_us + 200U, poll_us, poll_us + 100U);
 }
 
 int32_t nvt_check_fw_status(void)
@@ -1686,6 +1692,8 @@ static struct kobj_attribute nvt_attr_debug_logs =
 NVT_UINT_ATTR(spi_flash_speed_x10, spi_flash_speed_x10, 0U, 2000U);
 NVT_UINT_ATTR(delay_after_touch_ms, delay_after_touch_ms, 50U, 10000U);
 NVT_UINT_ATTR(idle_interval_ms, idle_interval_ms, 500U, 60000U);
+NVT_UINT_ATTR(adc_first_wait_us, adc_first_wait_us, 50U, 15000U);
+NVT_UINT_ATTR(adc_poll_wait_us, adc_poll_wait_us, 50U, 5000U);
 NVT_INT_ATTR(high_avg_limit, high_avg_limit, 1, 2000);
 NVT_INT_ATTR(high_cell_limit, high_cell_limit, 1, 2000);
 NVT_INT_ATTR(high_area_percent, high_area_percent, 1, 100);
@@ -1774,6 +1782,8 @@ static struct attribute *nvt_dm_attrs[] = {
 	&nvt_attr_spi_flash_speed_x10.attr,
 	&nvt_attr_drift_monitor_enable.attr,
 	&nvt_attr_adc_phase_align.attr,
+	&nvt_attr_adc_first_wait_us.attr,
+	&nvt_attr_adc_poll_wait_us.attr,
 	&nvt_attr_debug_logs.attr,
 	&nvt_attr_delay_after_touch_ms.attr,
 	&nvt_attr_idle_interval_ms.attr,
