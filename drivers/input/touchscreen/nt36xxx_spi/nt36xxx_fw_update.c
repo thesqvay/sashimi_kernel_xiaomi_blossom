@@ -776,6 +776,7 @@ unsigned int spi_flash_speed_x10 = 1000;
 static unsigned int fw_crc_fail_streak;
 
 extern atomic_t recovery_in_progress;
+extern atomic_t nvt_fw_gen;
 
 static int32_t nvt_download_firmware_hw_crc(void)
 {
@@ -1002,6 +1003,8 @@ static int32_t nvt_update_firmware_internal(char *firmware_name, bool read_info)
 		NVT_ERR("Download Firmware failed. (%d)\n", ret);
 		goto download_fail;
 	}
+
+	atomic_inc(&nvt_fw_gen);
 
 	if (READ_ONCE(debug_logs) && !atomic_read(&recovery_in_progress))
 		NVT_LOG("Update firmware success! <%lld us>\n",
