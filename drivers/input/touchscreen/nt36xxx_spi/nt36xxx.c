@@ -1553,7 +1553,11 @@ static bool drift_monitor_enable = true;
 static bool adc_phase_align = true;
 static u32 adc_frame_period_us = 16667;
 static ktime_t adc_vblank_anchor_ts;
-static ktime_t adc_last_good_start_ts;
+static u32 adc_stat_total;
+static u32 adc_stat_hits;
+static u32 adc_stat_streak;
+static u32 adc_stat_best_streak;
+static u32 adc_stat_ema_us;
 static atomic_t nvt_fb_is_blanked = ATOMIC_INIT(0);
 bool debug_logs = false;
 static unsigned int delay_after_touch_ms = 800;
@@ -1618,13 +1622,30 @@ static ssize_t adc_phase_align_store(struct kobject *kobj, struct kobj_attribute
 	if (!val) {
 		WRITE_ONCE(adc_frame_period_us, 16667);
 		WRITE_ONCE(adc_vblank_anchor_ts, 0);
-		WRITE_ONCE(adc_last_good_start_ts, 0);
+		WRITE_ONCE(adc_stat_total, 0);
+		WRITE_ONCE(adc_stat_hits, 0);
+		WRITE_ONCE(adc_stat_streak, 0);
+		WRITE_ONCE(adc_stat_ema_us, 0);
 	}
 	return count;
 }
 
 static struct kobj_attribute nvt_attr_adc_phase_align =
 	__ATTR(adc_phase_align, 0644, adc_phase_align_show, adc_phase_align_store);
+
+static ssize_t adc_stats_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
+{
+	u32 tot = READ_ONCE(adc_stat_total);
+	u32 hits = READ_ONCE(adc_stat_hits);
+	u32 pct = tot ? (hits * 100U) / tot : 0;
+	return scnprintf(buf, PAGE_SIZE,
+			 "align=%d\nhits=%u/%u (%u%%)\nstreak=%u (best=%u)\nframe_period_us=%u\navg_adc_us=%u\n",
+			 READ_ONCE(adc_phase_align) ? 1 : 0, hits, tot, pct,
+			 READ_ONCE(adc_stat_streak), READ_ONCE(adc_stat_best_streak),
+			 READ_ONCE(adc_frame_period_us), READ_ONCE(adc_stat_ema_us));
+}
+
+static struct kobj_attribute nvt_attr_adc_stats = __ATTR_RO(adc_stats);
 
 static ssize_t debug_logs_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
 {
@@ -1844,10 +1865,8 @@ static int nvt_do_fw_recovery(bool reset_first)
 	WRITE_ONCE(last_fw_recovery_jiffies, jiffies);
 	WRITE_ONCE(recovery_backoff_ms, ret ? min(recovery_backoff_ms * 2U, 2000U) : 100U);
 #if NVT_TOUCH_DIFF_CHECK
-	if (ret == 0) {
+	if (ret == 0)
 		WRITE_ONCE(adc_vblank_anchor_ts, 0);
-		WRITE_ONCE(adc_last_good_start_ts, 0);
-	}
 #endif
 out_unlock:
 	mutex_unlock(&ts->lock);
@@ -2009,26 +2028,59 @@ static int nvt_read_diff_frame_locked(uint8_t *out_pipe, s64 *out_adc_us)
 	*out_adc_us = ktime_us_delta(ktime_get(), t_adc0);
 	*out_pipe = (uint8_t)pipe;
 
-	if (READ_ONCE(adc_phase_align)) {
+	{
 		ktime_t now = ktime_get();
+		ktime_t prev_anchor = READ_ONCE(adc_vblank_anchor_ts);
 		u32 fp = READ_ONCE(adc_frame_period_us);
-		WRITE_ONCE(adc_vblank_anchor_ts, now);
-		if (*out_adc_us <= 4300) {
-			ktime_t prev_good = READ_ONCE(adc_last_good_start_ts);
-			WRITE_ONCE(adc_last_good_start_ts, t_adc0);
-			if (prev_good > 0) {
-				s64 dt = ktime_us_delta(t_adc0, prev_good);
-				if (dt > 500000 && dt < 10000000) {
-					u32 frames = (u32)div64_u64(dt + fp / 2, fp);
-					if (frames > 0) {
-						u32 measured = (u32)div64_u64(dt, frames);
-						if (measured >= 16000 && measured <= 17500)
-							WRITE_ONCE(adc_frame_period_us, (fp * 3 + measured) / 4);
+		u32 old_fp = fp;
+		u32 tot = READ_ONCE(adc_stat_total) + 1;
+		u32 hits = READ_ONCE(adc_stat_hits);
+		u32 streak = READ_ONCE(adc_stat_streak);
+		u32 ema = READ_ONCE(adc_stat_ema_us);
+		bool is_hit = (*out_adc_us <= 4500);
+
+		WRITE_ONCE(adc_stat_total, tot);
+		ema = ema ? ((ema * 3 + (u32)*out_adc_us) / 4) : (u32)*out_adc_us;
+		WRITE_ONCE(adc_stat_ema_us, ema);
+
+		if (is_hit) {
+			hits++;
+			streak++;
+			WRITE_ONCE(adc_stat_hits, hits);
+			WRITE_ONCE(adc_stat_streak, streak);
+			if (streak > READ_ONCE(adc_stat_best_streak))
+				WRITE_ONCE(adc_stat_best_streak, streak);
+		} else {
+			streak = 0;
+			WRITE_ONCE(adc_stat_streak, 0);
+		}
+
+		/* Момент завершения ADC (now) всегда совпадает с концом окна V-Blank */
+		if (prev_anchor > 0) {
+			s64 dt = ktime_us_delta(now, prev_anchor);
+			if (dt > 400000 && dt < 15000000) {
+				u32 frames = (u32)div64_u64(dt + fp / 2, fp);
+				if (frames > 0) {
+					u32 measured = (u32)div64_u64(dt, frames);
+					if (measured >= 16400 && measured <= 17000) {
+						fp = (fp * 3 + measured) / 4;
+						WRITE_ONCE(adc_frame_period_us, fp);
 					}
 				}
 			}
-		} else {
-			WRITE_ONCE(adc_last_good_start_ts, 0);
+		}
+		WRITE_ONCE(adc_vblank_anchor_ts, now);
+
+		if (unlikely(READ_ONCE(debug_logs))) {
+			u32 pct = (hits * 100U) / tot;
+			if (is_hit)
+				NVT_LOG("adc_brain [HIT] adc=%lldus (err=%+lldus) | fp=%u->%uus | streak=%u hit_rate=%u%% (%u/%u)\n",
+					(long long)*out_adc_us, (long long)(*out_adc_us - 3200),
+					old_fp, fp, streak, pct, hits, tot);
+			else
+				NVT_LOG("adc_brain [MISS] adc=%lldus (waited=%lldus) | fp=%uus | hit_rate=%u%% (%u/%u)\n",
+					(long long)*out_adc_us, (long long)(*out_adc_us - 3200),
+					fp, pct, hits, tot);
 		}
 	}
 
@@ -2149,13 +2201,16 @@ static unsigned long nvt_aligned_delay_jiffies(unsigned int base_ms)
 			base_us += shift;
 	}
 
-	jiff = usecs_to_jiffies((u32)base_us);
+	jiff = (unsigned long)div_u64(base_us, TICK_USEC);
 	{
-		u64 jiff_us = (u64)jiffies_to_usecs(jiff);
-		if (base_us > jiff_us && (base_us - jiff_us) < 4000)
+		u64 jiff_us = (u64)jiff * TICK_USEC;
+		if (base_us > jiff_us)
 			fine_us = (u32)(base_us - jiff_us);
 	}
 	WRITE_ONCE(adc_pending_fine_us, fine_us);
+	if (unlikely(READ_ONCE(debug_logs)))
+		NVT_LOG("adc_brain [PLAN] base=%ums -> target=%lluus (jiff=%lu, fine=%uus) | fp=%uus rem=%uus\n",
+			base_ms, (unsigned long long)base_us, jiff, fine_us, fp, rem);
 	return jiff;
 }
 
@@ -2180,7 +2235,7 @@ static void nvt_diff_check_func(struct work_struct *work)
 	if (!nvt_can_poll_diff())
 		return;
 
-	if (fine_us > 100 && fine_us < 4000) {
+	if (fine_us > 100 && fine_us < 12000) {
 		usleep_range(fine_us, fine_us + 150);
 		if (!nvt_can_poll_diff())
 			return;
@@ -3137,6 +3192,8 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 			NVT_ERR("nvt_drift_monitor: failed to create root drift_log\n");
 		if (sysfs_create_file(nvt_dm_mod_kobj, &nvt_attr_info.attr))
 			NVT_ERR("nvt_drift_monitor: failed to create info\n");
+		if (sysfs_create_file(nvt_dm_mod_kobj, &nvt_attr_adc_stats.attr))
+			NVT_ERR("nvt_drift_monitor: failed to create adc_stats\n");
 		nvt_dm_params_kobj = kobject_create_and_add("parameters", nvt_dm_mod_kobj);
 		if (!nvt_dm_params_kobj || sysfs_create_group(nvt_dm_params_kobj, &nvt_dm_attr_group)) {
 			if (nvt_dm_params_kobj) {
