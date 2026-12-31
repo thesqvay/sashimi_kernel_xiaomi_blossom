@@ -1551,8 +1551,9 @@ static struct workqueue_struct *nvt_diff_check_wq;
 
 static bool drift_monitor_enable = true;
 static bool adc_phase_align = true;
-static u32 adc_phase_offset_us;
-static ktime_t adc_phase_anchor_ts;
+static u32 adc_frame_period_us = 16667;
+static ktime_t adc_vblank_anchor_ts;
+static ktime_t adc_last_good_start_ts;
 static atomic_t nvt_fb_is_blanked = ATOMIC_INIT(0);
 bool debug_logs = false;
 static unsigned int delay_after_touch_ms = 800;
@@ -1615,8 +1616,9 @@ static ssize_t adc_phase_align_store(struct kobject *kobj, struct kobj_attribute
 		return ret;
 	WRITE_ONCE(adc_phase_align, val);
 	if (!val) {
-		WRITE_ONCE(adc_phase_offset_us, 0);
-		WRITE_ONCE(adc_phase_anchor_ts, 0);
+		WRITE_ONCE(adc_frame_period_us, 16667);
+		WRITE_ONCE(adc_vblank_anchor_ts, 0);
+		WRITE_ONCE(adc_last_good_start_ts, 0);
 	}
 	return count;
 }
@@ -1841,6 +1843,12 @@ static int nvt_do_fw_recovery(bool reset_first)
 	}
 	WRITE_ONCE(last_fw_recovery_jiffies, jiffies);
 	WRITE_ONCE(recovery_backoff_ms, ret ? min(recovery_backoff_ms * 2U, 2000U) : 100U);
+#if NVT_TOUCH_DIFF_CHECK
+	if (ret == 0) {
+		WRITE_ONCE(adc_vblank_anchor_ts, 0);
+		WRITE_ONCE(adc_last_good_start_ts, 0);
+	}
+#endif
 out_unlock:
 	mutex_unlock(&ts->lock);
 
@@ -2003,11 +2011,24 @@ static int nvt_read_diff_frame_locked(uint8_t *out_pipe, s64 *out_adc_us)
 
 	if (READ_ONCE(adc_phase_align)) {
 		ktime_t now = ktime_get();
-		WRITE_ONCE(adc_phase_anchor_ts, now);
-		if (*out_adc_us > 4500) {
-			u32 miss = (u32)min_t(s64, *out_adc_us - 3000, 16666);
-			u32 cur_off = READ_ONCE(adc_phase_offset_us);
-			WRITE_ONCE(adc_phase_offset_us, (cur_off + miss) % 16667U);
+		u32 fp = READ_ONCE(adc_frame_period_us);
+		WRITE_ONCE(adc_vblank_anchor_ts, now);
+		if (*out_adc_us <= 4300) {
+			ktime_t prev_good = READ_ONCE(adc_last_good_start_ts);
+			WRITE_ONCE(adc_last_good_start_ts, t_adc0);
+			if (prev_good > 0) {
+				s64 dt = ktime_us_delta(t_adc0, prev_good);
+				if (dt > 500000 && dt < 10000000) {
+					u32 frames = (u32)div64_u64(dt + fp / 2, fp);
+					if (frames > 0) {
+						u32 measured = (u32)div64_u64(dt, frames);
+						if (measured >= 16000 && measured <= 17500)
+							WRITE_ONCE(adc_frame_period_us, (fp * 3 + measured) / 4);
+					}
+				}
+			}
+		} else {
+			WRITE_ONCE(adc_last_good_start_ts, 0);
 		}
 	}
 
@@ -2098,6 +2119,46 @@ static int nvt_analyze_diff_frame(uint8_t pipe, s64 adc_us, s64 took_us, bool lo
 	return 0;
 }
 
+static u32 adc_pending_fine_us;
+
+static unsigned long nvt_aligned_delay_jiffies(unsigned int base_ms)
+{
+	u64 base_us = (u64)base_ms * 1000ULL;
+	ktime_t anchor = READ_ONCE(adc_vblank_anchor_ts);
+	u32 fp = READ_ONCE(adc_frame_period_us);
+	s64 elapsed, target_elapsed;
+	u32 rem, shift, fine_us = 0;
+	unsigned long jiff;
+
+	WRITE_ONCE(adc_pending_fine_us, 0);
+	if (!READ_ONCE(adc_phase_align) || anchor <= 0 || fp < 16000 || fp > 17500)
+		return msecs_to_jiffies(base_ms);
+
+	elapsed = ktime_us_delta(ktime_get(), anchor);
+	if (elapsed < 0)
+		elapsed = 0;
+
+	target_elapsed = elapsed + (s64)base_us;
+	rem = (u32)do_div(target_elapsed, fp);
+	{
+		u32 ideal_rem = fp - 3200U;
+		shift = (ideal_rem >= rem) ? (ideal_rem - rem) : (fp - rem + ideal_rem);
+		if (shift > fp / 2 && base_us > fp)
+			base_us -= (fp - shift);
+		else
+			base_us += shift;
+	}
+
+	jiff = usecs_to_jiffies((u32)base_us);
+	{
+		u64 jiff_us = (u64)jiffies_to_usecs(jiff);
+		if (base_us > jiff_us && (base_us - jiff_us) < 4000)
+			fine_us = (u32)(base_us - jiff_us);
+	}
+	WRITE_ONCE(adc_pending_fine_us, fine_us);
+	return jiff;
+}
+
 static inline bool nvt_can_poll_diff(void)
 {
 	return READ_ONCE(bTouchIsAwake) && !atomic_read(&nvt_fb_is_blanked) &&
@@ -2108,7 +2169,8 @@ static inline bool nvt_can_poll_diff(void)
 static void nvt_diff_check_func(struct work_struct *work)
 {
 	unsigned int idle_ms = clamp_t(unsigned int, READ_ONCE(idle_interval_ms), 500U, 60000U);
-	unsigned long next_delay = msecs_to_jiffies(idle_ms);
+	u32 fine_us = xchg(&adc_pending_fine_us, 0);
+	unsigned long next_delay;
 	int status = 0;
 	bool log_sum = READ_ONCE(debug_logs), did_read = false;
 	uint8_t pipe = 0;
@@ -2118,18 +2180,8 @@ static void nvt_diff_check_func(struct work_struct *work)
 	if (!nvt_can_poll_diff())
 		return;
 
-	if (READ_ONCE(adc_phase_align)) {
-		ktime_t anchor = READ_ONCE(adc_phase_anchor_ts);
-		u32 off = READ_ONCE(adc_phase_offset_us);
-		if (anchor > 0 && off > 0) {
-			s64 elapsed = ktime_us_delta(ktime_get(), anchor);
-			if (elapsed > 0) {
-				u32 cur_phase = (u32)(elapsed % 16667LL);
-				u32 wait_us = (off >= cur_phase) ? (off - cur_phase) : (16667U - cur_phase + off);
-				if (wait_us > 150 && wait_us < 16500)
-					usleep_range(wait_us, wait_us + 200);
-			}
-		}
+	if (fine_us > 100 && fine_us < 4000) {
+		usleep_range(fine_us, fine_us + 150);
 		if (!nvt_can_poll_diff())
 			return;
 	}
@@ -2160,17 +2212,17 @@ static void nvt_diff_check_func(struct work_struct *work)
 			}
 		}
 		if (status == -EBUSY) {
-			next_delay = msecs_to_jiffies(clamp_t(unsigned int, READ_ONCE(delay_after_touch_ms), 50U, 10000U));
+			next_delay = nvt_aligned_delay_jiffies(clamp_t(unsigned int, READ_ONCE(delay_after_touch_ms), 50U, 10000U));
 		} else if (status < 0) {
 			if (log_sum)
 				NVT_ERR("nvt_drift_monitor: measurement invalid (%d), skipping recovery\n", status);
-			next_delay = msecs_to_jiffies(2000);
+			next_delay = nvt_aligned_delay_jiffies(2000U);
 		} else if (status > 0) {
 			int rec_ret = nvt_do_fw_recovery(force_reset);
 
 			if (rec_ret == 0) {
 				diff_recovery_fail_cnt = 0;
-				next_delay = msecs_to_jiffies(1000);
+				next_delay = nvt_aligned_delay_jiffies(1000U);
 			} else if (rec_ret == -EBUSY || rec_ret == -EAGAIN) {
 				next_delay = msecs_to_jiffies(clamp_t(unsigned int, READ_ONCE(recovery_backoff_ms), 100U, 2000U));
 			} else if (diff_recovery_fail_cnt < 2) {
@@ -2178,8 +2230,10 @@ static void nvt_diff_check_func(struct work_struct *work)
 				next_delay = msecs_to_jiffies(1000);
 			} else {
 				diff_recovery_fail_cnt = 0;
-				next_delay = msecs_to_jiffies(idle_ms);
+				next_delay = nvt_aligned_delay_jiffies(idle_ms);
 			}
+		} else {
+			next_delay = nvt_aligned_delay_jiffies(idle_ms);
 		}
 	}
 	if (nvt_can_poll_diff() && nvt_diff_check_wq &&
@@ -2416,9 +2470,11 @@ static int32_t nvt_process_touch_packet_locked(void)
 				cancel_delayed_work(&nvt_diff_check_work);
 			else if (prev_fingers > 0 && finger_cnt == 0 &&
 				 bTouchIsAwake && !atomic_read(&nvt_fb_is_blanked) &&
-				 !ts->dev_pm_suspend && READ_ONCE(drift_monitor_enable))
+				 !ts->dev_pm_suspend && READ_ONCE(drift_monitor_enable)) {
+				unsigned int after_ms = clamp_t(unsigned int, READ_ONCE(delay_after_touch_ms), 50U, 10000U);
 				mod_delayed_work(nvt_diff_check_wq, &nvt_diff_check_work,
-						 msecs_to_jiffies(clamp_t(unsigned int, READ_ONCE(delay_after_touch_ms), 50, 10000)));
+						 nvt_aligned_delay_jiffies(after_ms));
+			}
 		}
 	}
 #else
