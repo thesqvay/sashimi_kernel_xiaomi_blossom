@@ -930,11 +930,8 @@ static int32_t nvt_check_fw_status_nopage_fast(void)
 	unsigned int fine_us = clamp_t(unsigned int, READ_ONCE(adc_poll_wait_us), 50U, 5000U);
 	u64 t0 = ktime_get_ns();
 
-	for (i = 0; i < 256; i++) {
-		u64 elapsed_us = div64_u64(ktime_get_ns() - t0, 1000ULL);
-
-		if (elapsed_us > 25000ULL)
-			return -ETIMEDOUT;
+	for (i = 0; i < 160; i++) {
+		u64 el = div64_u64(ktime_get_ns() - t0, 1000ULL);
 
 		buf[0] = EVENT_MAP_HANDSHAKING_or_SUB_CMD_BYTE;
 		buf[1] = 0x00;
@@ -947,12 +944,15 @@ static int32_t nvt_check_fw_status_nopage_fast(void)
 		if (i == 0) {
 			WRITE_ONCE(nvt_last_poll_step_us, first_us);
 			usleep_range(first_us, first_us + 100U);
-		} else if (elapsed_us <= 4400ULL) {
+		} else if (el <= 4400ULL) {
 			WRITE_ONCE(nvt_last_poll_step_us, fine_us);
 			usleep_range(fine_us, fine_us + 50U);
+		} else if (el <= 12000ULL) {
+			WRITE_ONCE(nvt_last_poll_step_us, 200U);
+			usleep_range(200U, 250U);
 		} else {
-			WRITE_ONCE(nvt_last_poll_step_us, 600U);
-			usleep_range(600U, 700U);
+			WRITE_ONCE(nvt_last_poll_step_us, 400U);
+			usleep_range(400U, 460U);
 		}
 	}
 	NVT_ERR("failed, i=%d, buf[1]=0x%02X\n", i, buf[1]);
@@ -1599,15 +1599,25 @@ static unsigned int adc_frame_period_us = 16115;
 #define PLL_T_SEED_US       16115U
 #define PLL_T_MIN_US        15950U
 #define PLL_T_MAX_US        16250U
-#define PLL_SET_US          3450U
-#define PLL_SET_MIN_US      3000U
+
+#define PLL_SET_US          3850U
+#define PLL_SET_MIN_US      3200U
 #define PLL_SET_MAX_US      4300U
+#define PLL_ADC_TARGET_US   3700U
+#define PLL_ADC_DEAD_LO_US  3400U
+#define PLL_ADC_DEAD_HI_US  4000U
+#define PLL_SET_STEP_DN     25U
+#define PLL_SET_STEP_UP     50U
 
 #define PLL_HIT_LO_US       3000U
 #define PLL_HIT_HI_US       4300U
 #define PLL_ADC_MAX_US      21500U
 
-#define PLL_P00_INIT        PLL_US2COV(500)
+#define PLL_SUB_N_INIT      3U
+#define PLL_SUB_N_MIN       2U
+#define PLL_SUB_N_MAX       4U
+
+#define PLL_P00_INIT        PLL_US2COV(400)
 #define PLL_P11_INIT        PLL_US2COV(30)
 #define PLL_P00_MIN         PLL_US2COV(15)
 #define PLL_P00_MAX         PLL_US2COV(8000)
@@ -1620,16 +1630,17 @@ static unsigned int adc_frame_period_us = 16115;
 #define PLL_K_FULL          1024
 #define PLL_K_HARD          (1 << 20)
 #define PLL_LOCK_E_US       250
-#define PLL_LOCK_NEED       4
+#define PLL_LOCK_NEED       3
+#define PLL_UNLOCK_MISS     2
 #define PLL_PROB_N          2
+#define PLL_HUB_E_US        1200
 
-#define PLL_PAIR_K_MAX      150
-#define PLL_PAIR_E_NS       1200000LL
+#define PLL_PAIR_FRAMES_MIN 4
+#define PLL_PAIR_FRAMES_MAX 150
 #define PLL_PAIR_LIM_TRK_NS 20000LL
 #define PLL_PAIR_LIM_ACQ_NS 60000LL
 #define PLL_PAIR_SLEW_TRK   8000LL
 #define PLL_PAIR_SLEW_ACQ   60000LL
-#define PLL_HUB_E_US        1500
 
 #define PLL_SPIN_MAX_NS     150000LL
 #define PLL_LEAD_MIN_NS     250000LL
@@ -1642,17 +1653,29 @@ struct nvt_pll {
 	u64 t_q16;
 	s64 p00, p01, p11;
 	u32 set_us;
-	u32 state, lock_cnt, rej_cnt, prob;
+	u32 state, lock_cnt, miss_cnt, rej_cnt, prob;
+	u32 sub_n;
+	s64 slip_ema_ns;
 	s64 lead_ns, ema_lock_ns, ema_prep_ns, ema_dev_ns;
-	u32 n_tot, n_hit, n_fhit, n_acc, n_rej, n_roll, n_alias;
+	u32 n_tot, n_hit, n_fhit, n_acc, n_rej, n_roll, n_alias, n_slip;
+	u32 adc_hit_ema_us;
 	s64 last_e;
 	u32 last_k, last_sigma_us;
-	s64 frame_cnt;
+	s64 slot_cnt;
 	s64 last_hit_z;
-	s64 last_hit_frame;
+	s64 last_hit_slot;
 };
 
-static struct nvt_pll nvt_pll;
+static struct nvt_pll nvt_pll = {
+	.t_q16 = ((u64)PLL_T_SEED_US * 1000ULL) << PLL_Q,
+	.p00 = PLL_P00_INIT,
+	.p11 = PLL_P11_INIT,
+	.set_us = PLL_SET_US,
+	.prob = PLL_PROB_N,
+	.sub_n = PLL_SUB_N_INIT,
+	.last_hit_slot = -1,
+};
+
 static DEFINE_SPINLOCK(nvt_pll_lock);
 static u32 adc_stat_ema_us;
 static u32 pll_last_touch_seq;
@@ -1754,11 +1777,13 @@ static ssize_t adc_stats_show(struct kobject *kobj, struct kobj_attribute *attr,
 	t_ns = snap.t_q16 >> PLL_Q;
 
 	return scnprintf(buf, PAGE_SIZE,
-			 "state=%s  T=%llu.%03llu us  D=%u us  lead=%lld us  e=%lld ns  k=%u  sigma=%u us\n"
-			 "hit_strict=%u/%u (%u%%)  hit_frame=%u/%u (%u%%)  acc=%u rej=%u roll=%u alias=%u avg_adc=%u us\n",
+			 "state=%s  T=%llu.%03llu us  sub=%u (Tsub=%llu us)  D=%u us  lead=%lld us  e=%lld ns  k=%u  sigma=%u us\n"
+			 "hit_strict=%u/%u (%u%%)  hit_frame=%u/%u (%u%%)  acc=%u rej=%u roll=%u alias=%u slip=%u avg_adc=%u us hit_adc=%u us\n",
 			 sname,
 			 (unsigned long long)div64_u64(t_ns, 1000ULL),
 			 (unsigned long long)(t_ns % 1000ULL),
+			 snap.sub_n,
+			 (unsigned long long)div64_u64(t_ns, snap.sub_n ? snap.sub_n : 1U),
 			 snap.set_us,
 			 (long long)div_s64(snap.lead_ns, 1000),
 			 (long long)snap.last_e,
@@ -1767,7 +1792,8 @@ static ssize_t adc_stats_show(struct kobject *kobj, struct kobj_attribute *attr,
 			 snap.n_hit, snap.n_tot, pct,
 			 snap.n_fhit, snap.n_tot, fpct,
 			 snap.n_acc, snap.n_rej, snap.n_roll, snap.n_alias,
-			 READ_ONCE(adc_stat_ema_us));
+			 snap.n_slip, READ_ONCE(adc_stat_ema_us),
+			 snap.adc_hit_ema_us);
 }
 
 static struct kobj_attribute nvt_attr_adc_stats = __ATTR_RO(adc_stats);
@@ -2171,37 +2197,41 @@ static void pll_init(struct nvt_pll *p, u32 seed_us)
 	p->set_us = PLL_SET_US;
 	p->state = PLL_INIT;
 	p->lock_cnt = 0;
+	p->miss_cnt = 0;
 	p->rej_cnt = 0;
 	p->prob = PLL_PROB_N;
+	p->sub_n = PLL_SUB_N_INIT;
+	p->slip_ema_ns = div64_s64((s64)(p->t_q16 >> PLL_Q), PLL_SUB_N_INIT);
+	p->adc_hit_ema_us = 0;
 	p->ema_lock_ns = 30000;
 	p->ema_prep_ns = 60000;
 	p->ema_dev_ns = 20000;
 	p->lead_ns = 400000;
-	p->frame_cnt = 0;
+	p->slot_cnt = 0;
 	p->last_hit_z = 0;
-	p->last_hit_frame = -1;
+	p->last_hit_slot = -1;
 }
 
 static void pll_reacq(struct nvt_pll *p)
 {
 	p->p00 = PLL_P00_INIT;
 	p->p01 = 0;
-	p->p11 = PLL_P11_INIT;
 	p->state = PLL_ACQ;
 	p->lock_cnt = 0;
+	p->miss_cnt = 0;
 	p->rej_cnt = 0;
 	p->prob = PLL_PROB_N;
-	p->last_hit_frame = -1;
+	p->last_hit_slot = -1;
 }
 
-static void pll_epoch_roll(struct nvt_pll *p, s64 k)
+static void pll_epoch_roll(struct nvt_pll *p, s64 k, s64 Tsub)
 {
 	s64 ak = k < 0 ? -k : k;
 	s64 cap = (s64)int_sqrt((unsigned long)div64_u64(S64_MAX / 4,
 				max_t(u64, (u64)p->p11, 1ULL)));
 
-	p->a_ns += (k * (s64)p->t_q16) >> PLL_Q;
-	p->frame_cnt += k;
+	p->a_ns += k * Tsub;
+	p->slot_cnt += k;
 	if (ak > cap) {
 		p->p00 = PLL_P00_MAX;
 		p->p01 = 0;
@@ -2215,12 +2245,14 @@ static void pll_epoch_roll(struct nvt_pll *p, s64 k)
 static void nvt_pll_observe(struct nvt_pll *p, s64 t_start, s64 t_end,
 			    u32 last_step_us, bool post_touch)
 {
-	s64 T, z, zk, k, e, e2, den, den_ns2, R, k0, ae, cand, d, dT, lim, slew;
-	u32 adc_us, first_us, t_us, hub;
+	s64 T, Tsub, z, zk, k, e, ae, den, den_ns2, R, k0;
+	s64 cand, d, dT, lim, slew, n, frames, nom, delta, m, step_ns, dset;
+	u32 adc_us, first_us, t_us, n_est, set_new;
 	bool valid, hit, protect;
 	unsigned long flags;
 
 	spin_lock_irqsave(&nvt_pll_lock, flags);
+
 	p->n_tot++;
 	if (t_end <= t_start) {
 		p->n_rej++;
@@ -2230,6 +2262,10 @@ static void nvt_pll_observe(struct nvt_pll *p, s64 t_start, s64 t_end,
 	adc_us = (u32)div64_s64(t_end - t_start, 1000);
 	T = (s64)(p->t_q16 >> PLL_Q);
 	t_us = (u32)div64_s64(T, 1000);
+	Tsub = div64_s64(T, (s32)p->sub_n);
+	if (Tsub < 1000000)
+		Tsub = 1000000;
+
 	hit = (adc_us >= PLL_HIT_LO_US && adc_us <= PLL_HIT_HI_US);
 	if (hit)
 		p->n_hit++;
@@ -2246,34 +2282,36 @@ static void nvt_pll_observe(struct nvt_pll *p, s64 t_start, s64 t_end,
 		if (!valid)
 			goto out;
 		p->a_ns = z;
-		p->frame_cnt = 0;
-		p->last_hit_frame = -1;
+		p->slot_cnt = 0;
+		p->last_hit_slot = -1;
 		p->state = PLL_ACQ;
 		p->n_acc++;
 		goto out;
 	}
 
 	zk = valid ? z : t_start;
-	k = pll_fdiv(zk - p->a_ns + (T >> 1), T);
+	k = pll_fdiv(zk - p->a_ns + (Tsub >> 1), Tsub);
 	if (k > PLL_K_HARD || k < -PLL_K_HARD) {
 		p->a_ns = zk;
-		p->frame_cnt = 0;
-		p->last_hit_frame = -1;
+		p->slot_cnt = 0;
+		p->last_hit_slot = -1;
 		p->p00 = PLL_P00_INIT;
 		p->p01 = 0;
 		p->state = PLL_ACQ;
 		p->lock_cnt = 0;
+		p->miss_cnt = 0;
 		p->rej_cnt = 0;
 		p->n_alias++;
 		goto out;
 	}
 	if (k > PLL_K_FULL || k < -PLL_K_FULL)
 		p->n_roll++;
-	pll_epoch_roll(p, k);
+	pll_epoch_roll(p, k, Tsub);
 	p->last_k = (u32)(k < 0 ? -k : k);
 
 	if (!valid) {
 		p->n_rej++;
+		p->lock_cnt = 0;
 		if (++p->rej_cnt >= 3)
 			pll_reacq(p);
 		goto out;
@@ -2282,9 +2320,37 @@ static void nvt_pll_observe(struct nvt_pll *p, s64 t_start, s64 t_end,
 
 	e = z - p->a_ns;
 	p->last_e = e;
-	e2 = e * e;
 	ae = e < 0 ? -e : e;
 	protect = post_touch || p->prob;
+
+	if (hit) {
+		p->adc_hit_ema_us = p->adc_hit_ema_us ?
+			(p->adc_hit_ema_us * 3 + adc_us) / 4 : adc_us;
+	} else if (adc_us > PLL_HIT_HI_US) {
+		nom = (s64)(p->adc_hit_ema_us ? p->adc_hit_ema_us :
+						PLL_ADC_TARGET_US);
+		delta = (s64)adc_us * 1000 - nom * 1000;
+		m = div64_s64(delta + (Tsub >> 1), Tsub);
+		if (m >= 1 && m <= 8) {
+			step_ns = div64_s64(delta, m);
+			p->slip_ema_ns += (step_ns - p->slip_ema_ns) >> 3;
+			p->slip_ema_ns = clamp_t(s64, p->slip_ema_ns,
+				div64_s64(T, PLL_SUB_N_MAX),
+				div64_s64(T, PLL_SUB_N_MIN));
+			n_est = (u32)clamp_t(s64,
+				div64_s64(T + (p->slip_ema_ns >> 1),
+					  (s32)p->slip_ema_ns),
+				PLL_SUB_N_MIN, PLL_SUB_N_MAX);
+			if (n_est != p->sub_n) {
+				p->sub_n = n_est;
+				p->slip_ema_ns = div64_s64(T, (s32)n_est);
+				p->last_hit_slot = -1;
+				p->state = PLL_ACQ;
+				p->lock_cnt = 0;
+			}
+			p->n_slip++;
+		}
+	}
 
 	p->p11 += PLL_Q11_FRAME * (s64)p->last_k;
 	pll_cov_fixup(p);
@@ -2292,7 +2358,6 @@ static void nvt_pll_observe(struct nvt_pll *p, s64 t_start, s64 t_end,
 	R = (s64)last_step_us * last_step_us * 1024 / 12 + PLL_US2COV(PLL_JIT_US);
 	if (protect)
 		R *= 4;
-
 	den = p->p00 + R;
 	if (den <= 0)
 		goto out;
@@ -2303,16 +2368,12 @@ static void nvt_pll_observe(struct nvt_pll *p, s64 t_start, s64 t_end,
 	if (protect || p->state == PLL_ACQ) {
 		k0 = 1LL << PLL_Q;
 	} else {
-		hub = 1;
 		if (ae > (s64)PLL_HUB_E_US * 1000) {
-			hub = (u32)div64_u64((u64)e2,
-				(u64)PLL_US2COV(PLL_HUB_E_US) * 977) + 1;
-			hub = min(hub, 16U);
-			R *= hub;
+			R *= 4;
 			den = p->p00 + R;
 		}
 		k0 = pll_ratio_q16(p->p00, den);
-		k0 = max_t(s64, k0, 1LL << (PLL_Q - 2));
+		k0 = clamp_t(s64, k0, 1LL << (PLL_Q - 2), 1LL << PLL_Q);
 	}
 
 	p->a_ns += (k0 * e) >> PLL_Q;
@@ -2321,57 +2382,75 @@ static void nvt_pll_observe(struct nvt_pll *p, s64 t_start, s64 t_end,
 	p->p00 += p->p00 >> 8;
 	p->p11 += p->p11 >> 8;
 	pll_cov_fixup(p);
-
 	p->n_acc++;
-	if (ae <= (s64)PLL_LOCK_E_US * 1000)
+
+	if (hit) {
 		p->lock_cnt = min(p->lock_cnt + 1, 1000U);
-	else
+		p->miss_cnt = 0;
+	} else {
 		p->lock_cnt = 0;
+		p->miss_cnt++;
+	}
 	if (p->prob)
 		p->prob--;
-	if (p->lock_cnt >= PLL_LOCK_NEED && !p->prob)
-		p->state = PLL_TRACK;
+	if (p->state != PLL_TRACK) {
+		if (p->lock_cnt >= PLL_LOCK_NEED && !p->prob)
+			p->state = PLL_TRACK;
+	} else if (p->miss_cnt >= PLL_UNLOCK_MISS) {
+		p->state = PLL_ACQ;
+		p->prob = max_t(u32, p->prob, 1U);
+		p->last_hit_slot = -1;
+	}
 
 	if (post_touch || p->prob) {
-		p->last_hit_frame = -1;
-	} else if (hit && ae <= PLL_PAIR_E_NS) {
-		if (p->last_hit_frame >= 0) {
-			s64 n = p->frame_cnt - p->last_hit_frame;
-
-			if (n >= 1 && n <= PLL_PAIR_K_MAX) {
-				cand = div64_s64(z - p->last_hit_z, n);
-				d = cand - T;
-				lim = (p->state == PLL_TRACK) ?
-					PLL_PAIR_LIM_TRK_NS : PLL_PAIR_LIM_ACQ_NS;
-				if ((d < 0 ? -d : d) <= lim) {
-					slew = (p->state == PLL_TRACK) ?
-						PLL_PAIR_SLEW_TRK : PLL_PAIR_SLEW_ACQ;
-					dT = clamp_t(s64, d / 4, -slew, slew);
-					p->t_q16 = (u64)clamp_t(s64,
-						(s64)p->t_q16 + (dT << PLL_Q),
-						((s64)PLL_T_MIN_US * 1000) << PLL_Q,
-						((s64)PLL_T_MAX_US * 1000) << PLL_Q);
+		p->last_hit_slot = -1;
+	} else if (hit && ae <= (s64)PLL_HUB_E_US * 1000) {
+		if (p->last_hit_slot >= 0) {
+			n = p->slot_cnt - p->last_hit_slot;
+			if (n > 0) {
+				frames = div64_s64(n, (s32)p->sub_n);
+				if (frames * (s64)p->sub_n == n &&
+				    frames >= PLL_PAIR_FRAMES_MIN &&
+				    frames <= PLL_PAIR_FRAMES_MAX) {
+					cand = div64_s64(
+						(z - p->last_hit_z) * (s64)p->sub_n,
+						(s32)n);
+					d = cand - T;
+					lim = (p->state == PLL_TRACK) ?
+						PLL_PAIR_LIM_TRK_NS :
+						PLL_PAIR_LIM_ACQ_NS;
+					if ((d < 0 ? -d : d) <= lim) {
+						slew = (p->state == PLL_TRACK) ?
+							PLL_PAIR_SLEW_TRK :
+							PLL_PAIR_SLEW_ACQ;
+						dT = clamp_t(s64, d / 4, -slew, slew);
+						p->t_q16 = (u64)clamp_t(s64,
+							(s64)p->t_q16 + (dT << PLL_Q),
+							((s64)PLL_T_MIN_US * 1000) << PLL_Q,
+							((s64)PLL_T_MAX_US * 1000) << PLL_Q);
+					}
 				}
 			}
 		}
 		p->last_hit_z = z;
-		p->last_hit_frame = p->frame_cnt;
+		p->last_hit_slot = p->slot_cnt;
 	}
 
-	if (p->state == PLL_TRACK && !protect) {
-		if (adc_us > t_us - 2000) {
-			if (p->set_us <= PLL_SET_MAX_US - 50) {
-				p->set_us += 50;
-				p->a_ns -= 50000;
-				p->last_hit_frame = -1;
-			}
-		} else if (adc_us > PLL_HIT_HI_US && adc_us <= 6500) {
-			if (p->set_us >= PLL_SET_MIN_US + 25) {
-				p->set_us -= 25;
-				p->a_ns += 25000;
-				p->last_hit_frame = -1;
-			}
-		}
+	set_new = p->set_us;
+	if (hit) {
+		if (adc_us > PLL_ADC_DEAD_HI_US)
+			set_new -= PLL_SET_STEP_DN;
+		else if (adc_us < PLL_ADC_DEAD_LO_US)
+			set_new += PLL_SET_STEP_DN;
+	} else if (adc_us > PLL_HIT_HI_US) {
+		set_new += PLL_SET_STEP_UP;
+	}
+	set_new = clamp_t(u32, set_new, PLL_SET_MIN_US, PLL_SET_MAX_US);
+	if (set_new != p->set_us) {
+		dset = (s64)set_new - (s64)p->set_us;
+		p->a_ns -= dset * 1000;
+		p->set_us = set_new;
+		p->last_hit_slot = -1;
 	}
 out:
 	spin_unlock_irqrestore(&nvt_pll_lock, flags);
@@ -2379,8 +2458,8 @@ out:
 
 static u32 nvt_pll_wait_us(struct nvt_pll *p, s64 now, s64 *target)
 {
-	s64 T, k, tgt, w;
-	u32 ret;
+	s64 T, Tsub, k, tgt, w;
+	u32 ret, sn;
 	unsigned long flags;
 
 	spin_lock_irqsave(&nvt_pll_lock, flags);
@@ -2390,11 +2469,15 @@ static u32 nvt_pll_wait_us(struct nvt_pll *p, s64 now, s64 *target)
 		goto out;
 	}
 	T = (s64)(p->t_q16 >> PLL_Q);
-	k = pll_cdiv(now + p->lead_ns - p->a_ns, T);
+	sn = p->sub_n ? p->sub_n : PLL_SUB_N_INIT;
+	Tsub = div64_s64(T, (s32)sn);
+	if (Tsub < 1000000)
+		Tsub = 1000000;
+	k = pll_cdiv(now + p->lead_ns - p->a_ns, Tsub);
 	if (k < 0)
 		k = 0;
-	tgt = p->a_ns + ((k * (s64)p->t_q16) >> PLL_Q);
-	w = clamp_t(s64, tgt - now, 0, 2 * T);
+	tgt = p->a_ns + k * Tsub;
+	w = clamp_t(s64, tgt - now, 0, 2 * Tsub);
 	*target = tgt;
 	ret = (u32)div64_s64(w, 1000);
 out:
@@ -2423,15 +2506,18 @@ static void nvt_pll_note_timing(struct nvt_pll *p, s64 lock_ns, s64 prep_ns)
 
 static void nvt_pll_set_period(struct nvt_pll *p, u32 new_us, s64 now)
 {
-	s64 T, k, diff;
-	u32 old_us;
+	s64 T, Tsub, k, diff;
+	u32 old_us, sn;
 	unsigned long flags;
 
 	new_us = clamp_t(u32, new_us, PLL_T_MIN_US, PLL_T_MAX_US);
 	spin_lock_irqsave(&nvt_pll_lock, flags);
-	p->last_hit_frame = -1;
+	p->last_hit_slot = -1;
+	sn = p->sub_n ? p->sub_n : PLL_SUB_N_INIT;
+	p->sub_n = sn;
 	if (p->state == PLL_INIT) {
 		p->t_q16 = ((u64)new_us * 1000ULL) << PLL_Q;
+		p->slip_ema_ns = div64_s64((s64)new_us * 1000, (s32)sn);
 		goto out;
 	}
 	T = (s64)(p->t_q16 >> PLL_Q);
@@ -2443,20 +2529,22 @@ static void nvt_pll_set_period(struct nvt_pll *p, u32 new_us, s64 now)
 		pll_init(p, new_us);
 		goto out;
 	}
-	k = pll_fdiv(now - p->a_ns + (T >> 1), T);
+	Tsub = div64_s64(T, (s32)sn);
+	k = pll_fdiv(now - p->a_ns + (Tsub >> 1), Tsub);
 	if (k > PLL_K_HARD || k < -PLL_K_HARD) {
 		p->a_ns = now;
+		p->slot_cnt = 0;
 		p->p00 = PLL_P00_INIT;
-		p->frame_cnt = 0;
 	} else {
-		pll_epoch_roll(p, k);
+		pll_epoch_roll(p, k, Tsub);
 		p->p00 = max_t(s64, p->p00, PLL_US2COV(100));
 	}
 	p->p01 = 0;
 	p->t_q16 = ((u64)new_us * 1000ULL) << PLL_Q;
+	p->slip_ema_ns = div64_s64((s64)new_us * 1000, (s32)sn);
 	p->p11 = max_t(s64, p->p11, PLL_US2COV(max_t(s64, diff / 4, 2)));
 	p->prob = max_t(u32, p->prob, 1U);
-	p->lock_cnt = min_t(u32, p->lock_cnt, 1U);
+	p->lock_cnt = 0;
 	if (diff > 20)
 		p->state = PLL_ACQ;
 	pll_cov_fixup(p);
@@ -2471,7 +2559,11 @@ static void nvt_pll_touch_end(struct nvt_pll *p)
 	spin_lock_irqsave(&nvt_pll_lock, flags);
 	p->prob = PLL_PROB_N;
 	p->rej_cnt = 0;
-	p->last_hit_frame = -1;
+	p->miss_cnt = 0;
+	p->lock_cnt = 0;
+	p->last_hit_slot = -1;
+	if (p->state == PLL_TRACK)
+		p->state = PLL_ACQ;
 	spin_unlock_irqrestore(&nvt_pll_lock, flags);
 }
 
