@@ -79,7 +79,13 @@ extern void nvt_mp_proc_deinit(void);
 /*function description*/
 #if NVT_USB_PLUGIN
 static void nvt_ts_usb_plugin_work_func(struct work_struct *work);
-DECLARE_WORK(nvt_usb_plugin_work, nvt_ts_usb_plugin_work_func);
+static DECLARE_DELAYED_WORK(nvt_usb_plugin_work, nvt_ts_usb_plugin_work_func);
+static atomic_t active_fingers = ATOMIC_INIT(0);
+static unsigned int touch_lift_grace_ms = 12;
+static u8 nvt_slot_live[TOUCH_MAX_FINGER_NUM];
+static u8 nvt_slot_miss[TOUCH_MAX_FINGER_NUM];
+static struct delayed_work nvt_lift_confirm_work;
+static void nvt_lift_confirm_work_func(struct work_struct *work);
 extern touchscreen_usb_plugin_data_t g_touchscreen_usb_pulgin;
 #endif
 /*2019.12.06 longcheer taocheng add charger mode end*/
@@ -198,19 +204,18 @@ int nvt_gesture_switch(struct input_dev *dev, unsigned int type, unsigned int co
 #if NVT_USB_PLUGIN
 void nvt_ts_usb_event_callback(void)
 {
-	schedule_work(&nvt_usb_plugin_work);
+	schedule_delayed_work(&nvt_usb_plugin_work, 0);
 }
 
 static int last_nvt_usb_state = -1;
 
 static void nvt_ts_usb_plugin_work_func(struct work_struct *work)
 {
-	int32_t ret = 0;
+	int32_t ret;
 	int cur_state = !!g_touchscreen_usb_pulgin.usb_plugged_in;
 
 	if (!bTouchIsAwake)
 		return;
-
 	if (cur_state == READ_ONCE(last_nvt_usb_state))
 		return;
 
@@ -221,6 +226,13 @@ static void nvt_ts_usb_plugin_work_func(struct work_struct *work)
 		mutex_unlock(&ts->lock);
 		return;
 	}
+
+	if (atomic_read(&active_fingers) > 0) {
+		mutex_unlock(&ts->lock);
+		schedule_delayed_work(&nvt_usb_plugin_work, msecs_to_jiffies(200));
+		return;
+	}
+
 	if (READ_ONCE(debug_logs))
 		NVT_LOG("usb_plugged_in = %d\n", cur_state);
 
@@ -228,13 +240,12 @@ static void nvt_ts_usb_plugin_work_func(struct work_struct *work)
 			     cur_state ? 0x53 : 0x51);
 	if (ret < 0) {
 		NVT_ERR("Write pwr plug switch command fail!\n");
-		goto exit;
+		mutex_unlock(&ts->lock);
+		schedule_delayed_work(&nvt_usb_plugin_work, msecs_to_jiffies(500));
+		return;
 	}
 	WRITE_ONCE(last_nvt_usb_state, cur_state);
-
-exit:
 	mutex_unlock(&ts->lock);
-	NVT_LOG("--\n");
 }
 #endif
 /*2019.12.6 longcheer taocheng add charger mode end*/
@@ -378,34 +389,58 @@ int32_t CTP_SPI_READ(struct spi_device *client, uint8_t *buf, uint16_t len)
 
 static int32_t nvt_ts_read_touch_packet(struct spi_device *client, uint8_t *buf, uint16_t len)
 {
+	unsigned int slots = clamp_t(unsigned int,
+				     atomic_read(&active_fingers) + 1U, 2U,
+				     (unsigned int)TOUCH_MAX_FINGER_NUM);
+	uint16_t cmd_len;
+	struct spi_message m;
+	struct spi_transfer t;
 	int retry;
 	int32_t ret = -EIO;
 
-	if (unlikely(!buf || len == 0 || len + DUMMY_BYTES > sizeof(ts->rbuf)))
+	if (unlikely(!buf || len < 2 || len + DUMMY_BYTES > sizeof(ts->rbuf)))
 		return -EINVAL;
+	if (ts->max_button_num)
+		slots = TOUCH_MAX_FINGER_NUM;
+	cmd_len = (uint16_t)(1 + 6 * slots);
+	if (cmd_len > len)
+		cmd_len = len;
 
 	mutex_lock(&ts->xbuf_lock);
 
-	buf[0] = SPI_READ_MASK(buf[0]);
+	ts->xbuf[0] = SPI_READ_MASK(0x00);
+	ts->xbuf[1] = 0x00;
 
-	for (retry = 0; retry < 2; retry++) {
-		ret = spi_read_write(client, buf, len, NVTREAD);
+	memset(&t, 0, sizeof(t));
+	t.tx_buf = ts->xbuf;
+	t.rx_buf = ts->rbuf;
+	t.len = cmd_len + DUMMY_BYTES;
 
-		if (ret == 0) {
-			memcpy(buf + 1, ts->rbuf + 2, len - 1);
+	spi_message_init(&m);
+	spi_message_add_tail(&t, &m);
+
+	for (retry = 0; retry < 3; retry++) {
+		ret = spi_sync(client, &m);
+		if (ret == 0)
 			break;
-		}
 		if (retry == 0)
 			usleep_range(200, 400);
+		else if (retry == 1)
+			usleep_range(1000, 1200);
 	}
 
+	if (ret == 0) {
+		memcpy(buf + 1, ts->rbuf + 2, cmd_len - 1);
+		if (cmd_len < len)
+			memset(buf + cmd_len, 0, len - cmd_len);
+	}
 	mutex_unlock(&ts->xbuf_lock);
 
 	if (ret < 0) {
 		NVT_ERR("touch packet SPI read failed: %d\n", ret);
 		return -EIO;
 	}
-
+	buf[0] = SPI_READ_MASK(0x00);
 	return 0;
 }
 
@@ -897,8 +932,12 @@ static int32_t nvt_check_fw_status_nopage_fast(void)
 	bool irq_valid = gpio_is_valid(ts->irq_gpio);
 
 	for (i = 0; i < 256; i++) {
+		u64 elapsed_us = div64_u64(ktime_get_ns() - t0, 1000ULL);
+
 		if (irq_valid && gpio_get_value(ts->irq_gpio))
 			return -EAGAIN;
+		if (elapsed_us > 10000ULL)
+			return -ETIMEDOUT;
 
 		buf[0] = EVENT_MAP_HANDSHAKING_or_SUB_CMD_BYTE;
 		buf[1] = 0x00;
@@ -911,7 +950,7 @@ static int32_t nvt_check_fw_status_nopage_fast(void)
 		if (i == 0) {
 			WRITE_ONCE(nvt_last_poll_step_us, first_us);
 			usleep_range(first_us, first_us + 100U);
-		} else if (div64_u64(ktime_get_ns() - t0, 1000ULL) <= 4400ULL) {
+		} else if (elapsed_us <= 4400ULL) {
 			WRITE_ONCE(nvt_last_poll_step_us, fine_us);
 			usleep_range(fine_us, fine_us + 50U);
 		} else {
@@ -1546,26 +1585,30 @@ static bool nvt_queue_wdt_recovery(void)
 	return true;
 }
 #endif
-static atomic_t active_fingers = ATOMIC_INIT(0);
 static atomic_t nvt_touch_seq = ATOMIC_INIT(0);
+
 #if NVT_TOUCH_DIFF_CHECK
 static struct delayed_work nvt_diff_check_work;
 static struct workqueue_struct *nvt_diff_check_wq;
 
 static bool drift_monitor_enable = true;
 static unsigned int adc_phase_align = 1;
-static unsigned int adc_frame_period_us = 16017;
+static unsigned int adc_frame_period_us = 16115;
 
 #define PLL_Q               16
 #define PLL_US2COV(u)       ((s64)(u) * (s64)(u) * 1024)
 #define PLL_COV_NS2(c)      ((s64)(c) * 15625 / 16)
 
-#define PLL_T_SEED_US       16017U
-#define PLL_T_MIN_US        15000U
-#define PLL_T_MAX_US        17200U
+#define PLL_T_SEED_US       16115U
+#define PLL_T_MIN_US        15950U
+#define PLL_T_MAX_US        16250U
 #define PLL_SET_US          3450U
 #define PLL_SET_MIN_US      3000U
-#define PLL_SET_MAX_US      4200U
+#define PLL_SET_MAX_US      4300U
+
+#define PLL_HIT_LO_US       3000U
+#define PLL_HIT_HI_US       4300U
+#define PLL_ADC_MAX_US      21500U
 
 #define PLL_P00_INIT        PLL_US2COV(500)
 #define PLL_P11_INIT        PLL_US2COV(30)
@@ -1579,10 +1622,17 @@ static unsigned int adc_frame_period_us = 16017;
 #define PLL_JIT_US          70
 #define PLL_K_FULL          1024
 #define PLL_K_HARD          (1 << 20)
-#define PLL_GATE_DIV        6
 #define PLL_LOCK_E_US       250
 #define PLL_LOCK_NEED       4
 #define PLL_PROB_N          2
+
+#define PLL_PAIR_K_MAX      150
+#define PLL_PAIR_E_NS       1200000LL
+#define PLL_PAIR_LIM_TRK_NS 20000LL
+#define PLL_PAIR_LIM_ACQ_NS 60000LL
+#define PLL_PAIR_SLEW_TRK   8000LL
+#define PLL_PAIR_SLEW_ACQ   60000LL
+#define PLL_HUB_E_US        1500
 
 #define PLL_SPIN_MAX_NS     150000LL
 #define PLL_LEAD_MIN_NS     250000LL
@@ -1600,6 +1650,9 @@ struct nvt_pll {
 	u32 n_tot, n_hit, n_fhit, n_acc, n_rej, n_roll, n_alias;
 	s64 last_e;
 	u32 last_k, last_sigma_us;
+	s64 frame_cnt;
+	s64 last_hit_z;
+	s64 last_hit_frame;
 };
 
 static struct nvt_pll nvt_pll;
@@ -1759,6 +1812,7 @@ static struct kobj_attribute nvt_attr_debug_logs =
 NVT_UINT_ATTR(spi_flash_speed_x10, spi_flash_speed_x10, 0U, 2000U);
 NVT_UINT_ATTR(delay_after_touch_ms, delay_after_touch_ms, 50U, 10000U);
 NVT_UINT_ATTR(idle_interval_ms, idle_interval_ms, 500U, 60000U);
+NVT_UINT_ATTR(touch_lift_grace_ms, touch_lift_grace_ms, 0U, 30U);
 NVT_UINT_ATTR(adc_first_wait_us, adc_first_wait_us, 50U, 15000U);
 NVT_UINT_ATTR(adc_poll_wait_us, adc_poll_wait_us, 50U, 5000U);
 static ssize_t adc_frame_period_us_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
@@ -1869,6 +1923,7 @@ static struct attribute *nvt_dm_attrs[] = {
 	&nvt_attr_debug_logs.attr,
 	&nvt_attr_delay_after_touch_ms.attr,
 	&nvt_attr_idle_interval_ms.attr,
+	&nvt_attr_touch_lift_grace_ms.attr,
 	&nvt_attr_high_avg_limit.attr,
 	&nvt_attr_high_cell_limit.attr,
 	&nvt_attr_high_area_percent.attr,
@@ -1977,7 +2032,7 @@ out_unlock:
 	if (r_did_work && ret == 0) {
 		WRITE_ONCE(last_nvt_usb_state, -1);
 		if (g_touchscreen_usb_pulgin.valid)
-			schedule_work(&nvt_usb_plugin_work);
+			schedule_delayed_work(&nvt_usb_plugin_work, 0);
 	}
 #endif
 	if (r_did_work) {
@@ -2112,7 +2167,7 @@ static void pll_init(struct nvt_pll *p, u32 seed_us)
 	u32 sv = clamp_t(u32, seed_us, PLL_T_MIN_US, PLL_T_MAX_US);
 
 	p->t_q16 = ((u64)sv * 1000ULL) << PLL_Q;
-	p->a_ns = 0;
+	p->a_ns  = 0;
 	p->p00 = PLL_P00_INIT;
 	p->p01 = 0;
 	p->p11 = PLL_P11_INIT;
@@ -2125,24 +2180,31 @@ static void pll_init(struct nvt_pll *p, u32 seed_us)
 	p->ema_prep_ns = 60000;
 	p->ema_dev_ns = 20000;
 	p->lead_ns = 400000;
+	p->frame_cnt = 0;
+	p->last_hit_z = 0;
+	p->last_hit_frame = -1;
 }
 
 static void pll_reacq(struct nvt_pll *p)
 {
 	p->p00 = PLL_P00_INIT;
 	p->p01 = 0;
+	p->p11 = PLL_P11_INIT;
 	p->state = PLL_ACQ;
 	p->lock_cnt = 0;
 	p->rej_cnt = 0;
 	p->prob = PLL_PROB_N;
+	p->last_hit_frame = -1;
 }
 
 static void pll_epoch_roll(struct nvt_pll *p, s64 k)
 {
 	s64 ak = k < 0 ? -k : k;
-	s64 cap = (s64)int_sqrt((unsigned long)div64_u64(S64_MAX / 4, max_t(u64, (u64)p->p11, 1ULL)));
+	s64 cap = (s64)int_sqrt((unsigned long)div64_u64(S64_MAX / 4,
+				max_t(u64, (u64)p->p11, 1ULL)));
 
 	p->a_ns += (k * (s64)p->t_q16) >> PLL_Q;
+	p->frame_cnt += k;
 	if (ak > cap) {
 		p->p00 = PLL_P00_MAX;
 		p->p01 = 0;
@@ -2156,9 +2218,9 @@ static void pll_epoch_roll(struct nvt_pll *p, s64 k)
 static void nvt_pll_observe(struct nvt_pll *p, s64 t_start, s64 t_end,
 			    u32 last_step_us, bool post_touch)
 {
-	s64 T, z, k, kr, e, e2, s0, s1, den, den_ns2, R, k0, k1, dT;
-	s64 gate, slew, frames, sig_ns;
+	s64 T, z, zk, k, e, e2, den, den_ns2, R, k0, ae, cand, d, dT, lim, slew;
 	u32 adc_us, first_us, t_us, hub;
+	bool valid, hit, protect;
 	unsigned long flags;
 
 	spin_lock_irqsave(&nvt_pll_lock, flags);
@@ -2171,8 +2233,8 @@ static void nvt_pll_observe(struct nvt_pll *p, s64 t_start, s64 t_end,
 	adc_us = (u32)div64_s64(t_end - t_start, 1000);
 	T = (s64)(p->t_q16 >> PLL_Q);
 	t_us = (u32)div64_s64(T, 1000);
-
-	if (adc_us >= 2600 && adc_us <= 4300)
+	hit = (adc_us >= PLL_HIT_LO_US && adc_us <= PLL_HIT_HI_US);
+	if (hit)
 		p->n_hit++;
 	if (adc_us < t_us - 2000)
 		p->n_fhit++;
@@ -2180,67 +2242,40 @@ static void nvt_pll_observe(struct nvt_pll *p, s64 t_start, s64 t_end,
 	last_step_us = clamp_t(u32, last_step_us, 50U, 5000U);
 	first_us = clamp_t(u32, READ_ONCE(adc_first_wait_us), 50U, 15000U);
 
-	if (adc_us <= first_us + 20 || adc_us > 2 * t_us + 6000) {
-		p->n_rej++;
-		if (++p->rej_cnt >= 3)
-			pll_reacq(p);
-		goto out;
-	}
-
+	valid = (adc_us > first_us + 20 && adc_us <= PLL_ADC_MAX_US);
 	z = t_end - (s64)last_step_us * 500 - (s64)p->set_us * 1000;
 
 	if (p->state == PLL_INIT) {
+		if (!valid)
+			goto out;
 		p->a_ns = z;
+		p->frame_cnt = 0;
+		p->last_hit_frame = -1;
 		p->state = PLL_ACQ;
 		p->n_acc++;
 		goto out;
 	}
 
-	k = pll_fdiv(z - p->a_ns + (T >> 1), T);
-	frames = k < 0 ? -k : k;
-	sig_ns = pll_sigma_t_ns(p);
-
-	if (frames > PLL_K_HARD || 3 * sig_ns * frames >= (T >> 1)) {
+	zk = valid ? z : t_start;
+	k = pll_fdiv(zk - p->a_ns + (T >> 1), T);
+	if (k > PLL_K_HARD || k < -PLL_K_HARD) {
+		p->a_ns = zk;
+		p->frame_cnt = 0;
+		p->last_hit_frame = -1;
+		p->p00 = PLL_P00_INIT;
+		p->p01 = 0;
+		p->state = PLL_ACQ;
+		p->lock_cnt = 0;
+		p->rej_cnt = 0;
 		p->n_alias++;
-		goto reacq_phase;
-	}
-
-	if (frames > PLL_K_FULL) {
-		pll_epoch_roll(p, k);
-		p->n_roll++;
-		kr = pll_fdiv(z - p->a_ns + (T >> 1), T);
-	} else {
-		kr = k;
-	}
-
-	e = z - (p->a_ns + ((kr * (s64)p->t_q16) >> PLL_Q));
-	p->last_e = e;
-	e2 = e * e;
-
-	p->p11 += PLL_Q11_FRAME * frames;
-	pll_cov_fixup(p);
-
-	R = (s64)last_step_us * last_step_us * 1024 / 12 + PLL_US2COV(PLL_JIT_US);
-	if (post_touch || p->prob)
-		R *= 16;
-
-	s0  = p->p00 + kr * p->p01;
-	s1  = p->p01 + kr * p->p11;
-	den = s0 + kr * s1 + R;
-	if (den <= 0)
 		goto out;
-	den_ns2 = PLL_COV_NS2(den);
-	p->last_sigma_us = (u32)int_sqrt((unsigned long)
-		min_t(u64, div64_u64((u64)den_ns2, 1000000ULL), 100000000ULL));
-
-	gate = div64_s64(T, PLL_GATE_DIV);
-	{
-		s64 sig_g = (s64)p->last_sigma_us * 1000;
-		s64 gcap = (T * 3) >> 3;
-		if (3 * sig_g > gate)
-			gate = min_t(s64, 3 * sig_g, gcap);
 	}
-	if (e2 > gate * gate) {
+	if (k > PLL_K_FULL || k < -PLL_K_FULL)
+		p->n_roll++;
+	pll_epoch_roll(p, k);
+	p->last_k = (u32)(k < 0 ? -k : k);
+
+	if (!valid) {
 		p->n_rej++;
 		if (++p->rej_cnt >= 3)
 			pll_reacq(p);
@@ -2248,49 +2283,50 @@ static void nvt_pll_observe(struct nvt_pll *p, s64 t_start, s64 t_end,
 	}
 	p->rej_cnt = 0;
 
-	hub = 1;
-	if (e2 > 9 * den_ns2) {
-		hub = (u32)div64_u64((u64)e2, (u64)(9 * den_ns2)) + 1;
-		hub = min(hub, 64U);
-		R *= hub;
-		den = s0 + kr * s1 + R;
-	}
+	e = z - p->a_ns;
+	p->last_e = e;
+	e2 = e * e;
+	ae = e < 0 ? -e : e;
+	protect = post_touch || p->prob;
 
-	k0 = pll_ratio_q16(s0, den);
-	k1 = pll_ratio_q16(s1, den);
-
-	if (post_touch || p->prob) {
-		k1 = 0;
-		k0 = min_t(s64, k0, 1LL << (PLL_Q - 2));
-	} else if (frames > PLL_K_FULL || 3 * sig_ns * frames > (T >> 3)) {
-		k1 = 0;
-	}
-
-	slew = max_t(s64, 2000, 3 * pll_sigma_t_ns(p)) << PLL_Q;
-	dT = clamp_t(s64, k1 * e, -slew, slew);
-
-	p->a_ns  += (k0 * e) >> PLL_Q;
-	p->t_q16  = (u64)clamp_t(s64, (s64)p->t_q16 + dT,
-				 ((s64)PLL_T_MIN_US * 1000) << PLL_Q,
-				 ((s64)PLL_T_MAX_US * 1000) << PLL_Q);
-
-	p->p00 -= (k0 * s0) >> PLL_Q;
-	p->p01 -= (k0 * s1) >> PLL_Q;
-	p->p11 -= (k1 * s1) >> PLL_Q;
+	p->p11 += PLL_Q11_FRAME * (s64)p->last_k;
 	pll_cov_fixup(p);
 
+	R = (s64)last_step_us * last_step_us * 1024 / 12 + PLL_US2COV(PLL_JIT_US);
+	if (protect)
+		R *= 4;
+
+	den = p->p00 + R;
+	if (den <= 0)
+		goto out;
+	den_ns2 = PLL_COV_NS2(den);
+	p->last_sigma_us = (u32)int_sqrt((unsigned long)
+		min_t(u64, div64_u64((u64)den_ns2, 1000000ULL), 100000000ULL));
+
+	if (protect || p->state == PLL_ACQ) {
+		k0 = 1LL << PLL_Q;
+	} else {
+		hub = 1;
+		if (ae > (s64)PLL_HUB_E_US * 1000) {
+			hub = (u32)div64_u64((u64)e2,
+				(u64)PLL_US2COV(PLL_HUB_E_US) * 977) + 1;
+			hub = min(hub, 16U);
+			R *= hub;
+			den = p->p00 + R;
+		}
+		k0 = pll_ratio_q16(p->p00, den);
+		k0 = max_t(s64, k0, 1LL << (PLL_Q - 2));
+	}
+
+	p->a_ns += (k0 * e) >> PLL_Q;
+	p->p00 -= (k0 * p->p00) >> PLL_Q;
+	pll_cov_fixup(p);
 	p->p00 += p->p00 >> 8;
 	p->p11 += p->p11 >> 8;
 	pll_cov_fixup(p);
 
-	p->p00 += 2 * kr * p->p01 + kr * kr * p->p11;
-	p->p01 += kr * p->p11;
-	p->a_ns += (kr * (s64)p->t_q16) >> PLL_Q;
-	pll_cov_fixup(p);
-
 	p->n_acc++;
-	p->last_k = (u32)frames;
-	if ((e < 0 ? -e : e) <= (s64)PLL_LOCK_E_US * 1000)
+	if (ae <= (s64)PLL_LOCK_E_US * 1000)
 		p->lock_cnt = min(p->lock_cnt + 1, 1000U);
 	else
 		p->lock_cnt = 0;
@@ -2299,30 +2335,47 @@ static void nvt_pll_observe(struct nvt_pll *p, s64 t_start, s64 t_end,
 	if (p->lock_cnt >= PLL_LOCK_NEED && !p->prob)
 		p->state = PLL_TRACK;
 
-	if (p->state == PLL_TRACK && !post_touch && !p->prob) {
-		if (adc_us > t_us - 2000) {
-			if (p->set_us <= PLL_SET_MAX_US - 100) {
-				p->set_us += 100;
-				p->a_ns   -= 100000;
+	if (post_touch || p->prob) {
+		p->last_hit_frame = -1;
+	} else if (hit && ae <= PLL_PAIR_E_NS) {
+		if (p->last_hit_frame >= 0) {
+			s64 n = p->frame_cnt - p->last_hit_frame;
+
+			if (n >= 1 && n <= PLL_PAIR_K_MAX) {
+				cand = div64_s64(z - p->last_hit_z, n);
+				d = cand - T;
+				lim = (p->state == PLL_TRACK) ?
+					PLL_PAIR_LIM_TRK_NS : PLL_PAIR_LIM_ACQ_NS;
+				if ((d < 0 ? -d : d) <= lim) {
+					slew = (p->state == PLL_TRACK) ?
+						PLL_PAIR_SLEW_TRK : PLL_PAIR_SLEW_ACQ;
+					dT = clamp_t(s64, d / 4, -slew, slew);
+					p->t_q16 = (u64)clamp_t(s64,
+						(s64)p->t_q16 + (dT << PLL_Q),
+						((s64)PLL_T_MIN_US * 1000) << PLL_Q,
+						((s64)PLL_T_MAX_US * 1000) << PLL_Q);
+				}
 			}
-		} else if (adc_us > 3900) {
+		}
+		p->last_hit_z = z;
+		p->last_hit_frame = p->frame_cnt;
+	}
+
+	if (p->state == PLL_TRACK && !protect) {
+		if (adc_us > t_us - 2000) {
+			if (p->set_us <= PLL_SET_MAX_US - 50) {
+				p->set_us += 50;
+				p->a_ns -= 50000;
+				p->last_hit_frame = -1;
+			}
+		} else if (adc_us > PLL_HIT_HI_US && adc_us <= 6500) {
 			if (p->set_us >= PLL_SET_MIN_US + 25) {
 				p->set_us -= 25;
-				p->a_ns   += 25000;
+				p->a_ns += 25000;
+				p->last_hit_frame = -1;
 			}
 		}
 	}
-	goto out;
-
-reacq_phase:
-	p->a_ns = z;
-	p->p00 = PLL_P00_INIT;
-	p->p01 = 0;
-	p->state = PLL_ACQ;
-	p->lock_cnt = 0;
-	p->rej_cnt = 0;
-	p->prob = max_t(u32, p->prob, 1U);
-	p->n_acc++;
 out:
 	spin_unlock_irqrestore(&nvt_pll_lock, flags);
 }
@@ -2379,6 +2432,7 @@ static void nvt_pll_set_period(struct nvt_pll *p, u32 new_us, s64 now)
 
 	new_us = clamp_t(u32, new_us, PLL_T_MIN_US, PLL_T_MAX_US);
 	spin_lock_irqsave(&nvt_pll_lock, flags);
+	p->last_hit_frame = -1;
 	if (p->state == PLL_INIT) {
 		p->t_q16 = ((u64)new_us * 1000ULL) << PLL_Q;
 		goto out;
@@ -2396,8 +2450,9 @@ static void nvt_pll_set_period(struct nvt_pll *p, u32 new_us, s64 now)
 	if (k > PLL_K_HARD || k < -PLL_K_HARD) {
 		p->a_ns = now;
 		p->p00 = PLL_P00_INIT;
+		p->frame_cnt = 0;
 	} else {
-		p->a_ns += (k * (s64)p->t_q16) >> PLL_Q;
+		pll_epoch_roll(p, k);
 		p->p00 = max_t(s64, p->p00, PLL_US2COV(100));
 	}
 	p->p01 = 0;
@@ -2419,6 +2474,7 @@ static void nvt_pll_touch_end(struct nvt_pll *p)
 	spin_lock_irqsave(&nvt_pll_lock, flags);
 	p->prob = PLL_PROB_N;
 	p->rej_cnt = 0;
+	p->last_hit_frame = -1;
 	spin_unlock_irqrestore(&nvt_pll_lock, flags);
 }
 
@@ -2441,6 +2497,8 @@ static int nvt_read_diff_frame_locked(uint8_t *out_pipe, s64 *out_adc_us, s64 *o
 		return -EINVAL;
 	if (atomic_read(&recovery_in_progress))
 		return -EBUSY;
+	if (gpio_is_valid(ts->irq_gpio) && gpio_get_value(ts->irq_gpio))
+		return -EAGAIN;
 
 	memset(t, 0, sizeof(t));
 	mutex_lock(&ts->xbuf_lock);
@@ -2500,15 +2558,22 @@ static int nvt_read_diff_frame_locked(uint8_t *out_pipe, s64 *out_adc_us, s64 *o
 			nvt_pll_observe(&nvt_pll, t_cmd_ns, t_end_ns, poll_step, post_touch);
 
 		if (unlikely(READ_ONCE(debug_logs))) {
-			u32 tot = nvt_pll.n_tot;
-			u32 pct = tot ? (nvt_pll.n_hit * 100U) / tot : 0;
-			const char *st = (nvt_pll.state == PLL_TRACK) ? "TRK" :
-					 (nvt_pll.state == PLL_ACQ ? "ACQ" : "INI");
+			struct nvt_pll snap;
+			unsigned long flags;
+			u32 pct;
+			const char *st;
+
+			spin_lock_irqsave(&nvt_pll_lock, flags);
+			snap = nvt_pll;
+			spin_unlock_irqrestore(&nvt_pll_lock, flags);
+			pct = snap.n_tot ? (snap.n_hit * 100U) / snap.n_tot : 0;
+			st = (snap.state == PLL_TRACK) ? "TRK" :
+			     (snap.state == PLL_ACQ ? "ACQ" : "INI");
 			NVT_LOG("adc_rls [%s] adc=%lldus D=%u | T=%lluns e=%lldns k=%u sig=%uus | hit=%u%% (%u/%u)\n",
-				st, (long long)*out_adc_us, nvt_pll.set_us,
-				(unsigned long long)(nvt_pll.t_q16 >> PLL_Q),
-				(long long)nvt_pll.last_e, nvt_pll.last_k,
-				nvt_pll.last_sigma_us, pct, nvt_pll.n_hit, tot);
+				st, (long long)*out_adc_us, snap.set_us,
+				(unsigned long long)(snap.t_q16 >> PLL_Q),
+				(long long)snap.last_e, snap.last_k,
+				snap.last_sigma_us, pct, snap.n_hit, snap.n_tot);
 		}
 	}
 
@@ -2719,7 +2784,13 @@ static void nvt_diff_check_func(struct work_struct *work)
 
 		if (did_read) {
 			if (status == 0) {
-				status = nvt_analyze_diff_frame(pipe, adc_us, ktime_us_delta(ktime_get(), t0), log_sum);
+				if (atomic_read(&active_fingers) > 0 ||
+				    (gpio_is_valid(ts->irq_gpio) && gpio_get_value(ts->irq_gpio))) {
+					diff_peak_streak = 0;
+					status = -EAGAIN;
+				} else {
+					status = nvt_analyze_diff_frame(pipe, adc_us, ktime_us_delta(ktime_get(), t0), log_sum);
+				}
 			} else {
 				diff_peak_streak = 0;
 				if (status == -EIO || status == -ETIMEDOUT) {
@@ -2736,7 +2807,11 @@ static void nvt_diff_check_func(struct work_struct *work)
 				NVT_ERR("nvt_drift_monitor: measurement invalid (%d), skipping recovery\n", status);
 			next_delay = msecs_to_jiffies(2000);
 		} else if (status > 0) {
-			int rec_ret = nvt_do_fw_recovery(force_reset);
+			if (atomic_read(&active_fingers) > 0 ||
+			    (gpio_is_valid(ts->irq_gpio) && gpio_get_value(ts->irq_gpio))) {
+				next_delay = msecs_to_jiffies(clamp_t(unsigned int, READ_ONCE(delay_after_touch_ms), 50U, 10000U));
+			} else {
+				int rec_ret = nvt_do_fw_recovery(force_reset);
 
 			if (rec_ret == 0) {
 				unsigned long flags;
@@ -2752,9 +2827,10 @@ static void nvt_diff_check_func(struct work_struct *work)
 			} else if (diff_recovery_fail_cnt < 2) {
 				diff_recovery_fail_cnt++;
 				next_delay = msecs_to_jiffies(200);
-			} else {
-				diff_recovery_fail_cnt = 0;
-				next_delay = msecs_to_jiffies(eff_idle_ms);
+				} else {
+					diff_recovery_fail_cnt = 0;
+					next_delay = msecs_to_jiffies(eff_idle_ms);
+				}
 			}
 		} else {
 			next_delay = msecs_to_jiffies(eff_idle_ms);
@@ -2813,11 +2889,10 @@ static uint8_t nvt_wdt_fw_recovery(uint8_t *point_data)
 {
 	uint32_t recovery_cnt_max = 2;
 	uint8_t recovery_enable = false;
-	uint8_t i = 0;
+	uint8_t i;
 
 	recovery_cnt++;
 
-	/* check pattern */
 	for (i = 1; i < 7; i++) {
 		if ((point_data[i] != 0xFD) && (point_data[i] != 0xFE) &&
 		    (point_data[i] != 0x7E) && (point_data[i] != 0x7F)) {
@@ -2826,9 +2901,6 @@ static uint8_t nvt_wdt_fw_recovery(uint8_t *point_data)
 		}
 	}
 
-	if (recovery_cnt == 1)
-		nvt_release_all_fingers();
-
 	if (recovery_cnt > recovery_cnt_max) {
 		recovery_enable = true;
 		recovery_cnt = 0;
@@ -2836,7 +2908,7 @@ static uint8_t nvt_wdt_fw_recovery(uint8_t *point_data)
 
 	return recovery_enable;
 }
-#endif /* #if NVT_TOUCH_WDT_RECOVERY */
+#endif
 
 static void nvt_release_all_fingers(void)
 {
@@ -2854,10 +2926,55 @@ static void nvt_release_all_fingers(void)
 	input_report_key(ts->input_dev, BTN_TOUCH, 0);
 	input_sync(ts->input_dev);
 	atomic_set(&active_fingers, 0);
+	memset(nvt_slot_live, 0, sizeof(nvt_slot_live));
+	memset(nvt_slot_miss, 0, sizeof(nvt_slot_miss));
+	cancel_delayed_work(&nvt_lift_confirm_work);
+}
+
+static void nvt_touch_idle_finalize_locked(void)
+{
+#if NVT_TOUCH_DIFF_CHECK
+	nvt_pll_touch_end(&nvt_pll);
+	if (nvt_diff_check_wq && nvt_can_poll_diff())
+		mod_delayed_work(nvt_diff_check_wq, &nvt_diff_check_work,
+				 msecs_to_jiffies(clamp_t(unsigned int,
+					 READ_ONCE(delay_after_touch_ms), 50U, 10000U)));
+#endif
+}
+
+static void nvt_lift_confirm_work_func(struct work_struct *work)
+{
+	int i, live = 0, prev;
+	bool changed = false;
+
+	mutex_lock(&ts->lock);
+	if (!bTouchIsAwake)
+		goto out;
+
+	for (i = 0; i < ts->max_touch_num; i++) {
+		if (nvt_slot_live[i] && nvt_slot_miss[i]) {
+			nvt_slot_live[i] = 0;
+			nvt_slot_miss[i] = 0;
+			input_mt_slot(ts->input_dev, i);
+			input_report_abs(ts->input_dev, ABS_MT_PRESSURE, 0);
+			input_mt_report_slot_state(ts->input_dev, MT_TOOL_FINGER, false);
+			changed = true;
+		}
+		if (nvt_slot_live[i])
+			live++;
+	}
+	if (changed) {
+		input_report_key(ts->input_dev, BTN_TOUCH, live > 0);
+		input_sync(ts->input_dev);
+	}
+	prev = atomic_xchg(&active_fingers, live);
+	if (prev > 0 && live == 0)
+		nvt_touch_idle_finalize_locked();
+out:
+	mutex_unlock(&ts->lock);
 }
 
 #define POINT_DATA_LEN 65
-
 static int32_t nvt_process_touch_packet_locked(void)
 {
 	int32_t ret = -1;
@@ -2868,9 +2985,12 @@ static int32_t nvt_process_touch_packet_locked(void)
 	uint8_t input_id = 0;
 #if MT_PROTOCOL_B
 	uint8_t press_id[TOUCH_MAX_FINGER_NUM] = {0};
-#endif /* MT_PROTOCOL_B */
+#endif
 	int32_t i = 0;
 	int32_t finger_cnt = 0;
+	int32_t held_cnt = 0;
+	int32_t live_cnt = 0;
+	unsigned int grace = READ_ONCE(touch_lift_grace_ms);
 
 	ret = nvt_ts_read_touch_packet(ts->client, point_data, POINT_DATA_LEN + 1);
 	if (unlikely(ret < 0)) {
@@ -2898,30 +3018,27 @@ static int32_t nvt_process_touch_packet_locked(void)
 	}
 #if NVT_TOUCH_WDT_RECOVERY
 	spi_err_cnt = 0;
-#endif
-
-#if NVT_TOUCH_WDT_RECOVERY
-	/* Recover only after the controller reports the WDT pattern. */
 	if (nvt_wdt_fw_recovery(point_data)) {
-		NVT_ERR("WDT pattern detected, scheduling async recovery\n");
-		nvt_release_all_fingers();
-		nvt_queue_wdt_recovery();
+		NVT_ERR("WDT pattern confirmed, scheduling async recovery\n");
+		if (!nvt_queue_wdt_recovery() && !atomic_read(&wdt_recovery_pending))
+			nvt_release_all_fingers();
 		goto XFER_ERROR;
 	}
-#endif /* #if NVT_TOUCH_WDT_RECOVERY */
+#endif
 
 #if NVT_TOUCH_ESD_PROTECT
-	/* ESD protect by FW handshake (0x77) */
 	if (nvt_fw_recovery(point_data)) {
 		NVT_ERR("ESD 0x77 handshake detected, scheduling async recovery\n");
-		nvt_release_all_fingers();
 		nvt_esd_check_enable(true);
 #if NVT_TOUCH_WDT_RECOVERY
-		nvt_queue_wdt_recovery();
+		if (!nvt_queue_wdt_recovery() && !atomic_read(&wdt_recovery_pending))
+			nvt_release_all_fingers();
+#else
+		nvt_release_all_fingers();
 #endif
 		goto XFER_ERROR;
 	}
-#endif /* #if NVT_TOUCH_ESD_PROTECT */
+#endif
 
 #if WAKEUP_GESTURE
 	if (unlikely(bTouchIsAwake == 0)) {
@@ -2941,28 +3058,29 @@ static int32_t nvt_process_touch_packet_locked(void)
 		if (likely(((point_data[position] & 0x07) == 0x01) ||
 			   ((point_data[position] & 0x07) == 0x02))) {
 #if NVT_TOUCH_ESD_PROTECT
-			/* update interrupt timer */
 			irq_timer = jiffies;
-#endif /* #if NVT_TOUCH_ESD_PROTECT */
+#endif
 			input_x = (uint32_t) (point_data[position + 1] << 4) + (uint32_t) (point_data[position + 3] >> 4);
 			input_y = (uint32_t) (point_data[position + 2] << 4) + (uint32_t) (point_data[position + 3] & 0x0F);
 
 #if MT_PROTOCOL_B
 			press_id[input_id - 1] = 1;
+			nvt_slot_live[input_id - 1] = 1;
+			nvt_slot_miss[input_id - 1] = 0;
 			input_mt_slot(ts->input_dev, input_id - 1);
 			input_mt_report_slot_state(ts->input_dev, MT_TOOL_FINGER, true);
-#else /* MT_PROTOCOL_B */
+#else
 			input_report_abs(ts->input_dev, ABS_MT_TRACKING_ID, input_id - 1);
 			input_report_key(ts->input_dev, BTN_TOUCH, 1);
-#endif /* MT_PROTOCOL_B */
+#endif
 
 			input_report_abs(ts->input_dev, ABS_MT_POSITION_X, input_x);
 			input_report_abs(ts->input_dev, ABS_MT_POSITION_Y, input_y);
 			input_report_abs(ts->input_dev, ABS_MT_PRESSURE, TOUCH_FORCE_NUM);
 
-#if !(MT_PROTOCOL_B) /* MT_PROTOCOL_B */
+#if !(MT_PROTOCOL_B)
 			input_mt_sync(ts->input_dev);
-#endif /* MT_PROTOCOL_B */
+#endif
 
 			finger_cnt++;
 		}
@@ -2970,42 +3088,53 @@ static int32_t nvt_process_touch_packet_locked(void)
 
 #if MT_PROTOCOL_B
 	for (i = 0; i < ts->max_touch_num; i++) {
-		if (likely(press_id[i] != 1)) {
-			input_mt_slot(ts->input_dev, i);
-			input_report_abs(ts->input_dev, ABS_MT_PRESSURE, 0);
-			input_mt_report_slot_state(ts->input_dev, MT_TOOL_FINGER, false);
+		if (press_id[i] || !nvt_slot_live[i])
+			continue;
+		if (grace && nvt_slot_miss[i] == 0) {
+			nvt_slot_miss[i] = 1;
+			held_cnt++;
+			continue;
 		}
+		nvt_slot_live[i] = 0;
+		nvt_slot_miss[i] = 0;
+		input_mt_slot(ts->input_dev, i);
+		input_report_abs(ts->input_dev, ABS_MT_PRESSURE, 0);
+		input_mt_report_slot_state(ts->input_dev, MT_TOOL_FINGER, false);
 	}
-
-	input_report_key(ts->input_dev, BTN_TOUCH, (finger_cnt > 0));
-#else /* MT_PROTOCOL_B */
+	live_cnt = finger_cnt + held_cnt;
+	input_report_key(ts->input_dev, BTN_TOUCH, (live_cnt > 0));
+#else
+	live_cnt = finger_cnt;
 	if (finger_cnt == 0) {
 		input_report_key(ts->input_dev, BTN_TOUCH, 0);
 		input_mt_sync(ts->input_dev);
 	}
-#endif /* MT_PROTOCOL_B */
+#endif
 
 #if NVT_TOUCH_DIFF_CHECK
 	{
-		int prev_fingers = atomic_xchg(&active_fingers, finger_cnt);
+		int prev_fingers = atomic_xchg(&active_fingers, live_cnt);
 
 		if (finger_cnt > 0)
 			atomic_inc(&nvt_touch_seq);
 
 		if (nvt_diff_check_wq) {
-			if (finger_cnt > 0)
+			if (live_cnt > 0)
 				cancel_delayed_work(&nvt_diff_check_work);
-			else if (prev_fingers > 0 && finger_cnt == 0 &&
-				 nvt_can_poll_diff()) {
-				nvt_pll_touch_end(&nvt_pll);
-				mod_delayed_work(nvt_diff_check_wq, &nvt_diff_check_work,
-						 msecs_to_jiffies(clamp_t(unsigned int, READ_ONCE(delay_after_touch_ms), 50, 10000)));
-			}
+			else if (prev_fingers > 0)
+				nvt_touch_idle_finalize_locked();
 		}
 	}
 #else
-	atomic_set(&active_fingers, finger_cnt);
+	atomic_set(&active_fingers, live_cnt);
 #endif
+
+	if (held_cnt > 0)
+		mod_delayed_work(system_wq, &nvt_lift_confirm_work,
+				 msecs_to_jiffies(grace ? grace : 12U));
+	else
+		cancel_delayed_work(&nvt_lift_confirm_work);
+
 #if NVT_TOUCH_ESD_PROTECT
 	if (finger_cnt > 0)
 		atomic_set(&irq_empty_cnt, 0);
@@ -3016,9 +3145,8 @@ static int32_t nvt_process_touch_packet_locked(void)
 #if TOUCH_KEY_NUM > 0
 	if (point_data[61] == 0xF8) {
 #if NVT_TOUCH_ESD_PROTECT
-		/* update interrupt timer */
 		irq_timer = jiffies;
-#endif /* #if NVT_TOUCH_ESD_PROTECT */
+#endif
 		for (i = 0; i < ts->max_button_num; i++) {
 			input_report_key(ts->input_dev, touch_key_array[i], ((point_data[62] >> i) & 0x01));
 		}
@@ -3627,6 +3755,10 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 	}
 
 	//---set int-pin & request irq---
+#ifdef CONFIG_PM
+	ts->dev_pm_suspend = false;
+	init_completion(&ts->dev_pm_suspend_completion);
+#endif
 	client->irq = gpio_to_irq(ts->irq_gpio);
 	if (client->irq) {
 		NVT_LOG("int_trigger_type=%d\n", ts->int_trigger_type);
@@ -3805,6 +3937,7 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 #endif
 
 	bTouchIsAwake = 1;
+	INIT_DELAYED_WORK(&nvt_lift_confirm_work, nvt_lift_confirm_work_func);
 #if NVT_TOUCH_DIFF_CHECK
 	pll_init(&nvt_pll, READ_ONCE(adc_frame_period_us));
 	if (nvt_diff_check_wq && READ_ONCE(drift_monitor_enable))
@@ -3815,10 +3948,6 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 
 	nvt_irq_enable(true);
 
-#ifdef CONFIG_PM
-	ts->dev_pm_suspend = false;
-	init_completion(&ts->dev_pm_suspend_completion);
-#endif
 
 	pm_runtime_enable(&ts->client->dev);
 
@@ -3997,6 +4126,7 @@ static int32_t nvt_ts_remove(struct spi_device *client)
 
 	bTouchIsAwake = 0;
 	nvt_irq_enable(false);
+	cancel_delayed_work_sync(&nvt_lift_confirm_work);
 	free_irq(client->irq, ts);
 
 #if NVT_TOUCH_DIFF_CHECK
@@ -4119,6 +4249,7 @@ static void nvt_ts_shutdown(struct spi_device *client)
 
 	bTouchIsAwake = 0;
 	nvt_irq_enable(false);
+	cancel_delayed_work_sync(&nvt_lift_confirm_work);
 
 #if NVT_TOUCH_DIFF_CHECK
 	if (nvt_dm_params_kobj) {
@@ -4225,6 +4356,7 @@ static int32_t nvt_ts_suspend(struct device *dev)
 	if (nvt_diff_check_wq)
 		cancel_delayed_work_sync(&nvt_diff_check_work);
 #endif
+	cancel_delayed_work_sync(&nvt_lift_confirm_work);
 #if NVT_TOUCH_ESD_PROTECT
 	NVT_LOG("cancel delayed work sync\n");
 	cancel_delayed_work_sync(&nvt_esd_check_work);
@@ -4333,7 +4465,7 @@ static int32_t nvt_ts_resume(struct device *dev)
 	}
 
 	nvt_release_all_fingers();
-	bTouchIsAwake = 1;
+	WRITE_ONCE(bTouchIsAwake, 1);
 
 #if WAKEUP_GESTURE
 	if (ts->is_gesture_mode)
