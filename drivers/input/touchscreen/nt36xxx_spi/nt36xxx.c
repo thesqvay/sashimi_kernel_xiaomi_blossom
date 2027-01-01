@@ -929,14 +929,11 @@ static int32_t nvt_check_fw_status_nopage_fast(void)
 	unsigned int first_us = clamp_t(unsigned int, READ_ONCE(adc_first_wait_us), 50U, 15000U);
 	unsigned int fine_us = clamp_t(unsigned int, READ_ONCE(adc_poll_wait_us), 50U, 5000U);
 	u64 t0 = ktime_get_ns();
-	bool irq_valid = gpio_is_valid(ts->irq_gpio);
 
 	for (i = 0; i < 256; i++) {
 		u64 elapsed_us = div64_u64(ktime_get_ns() - t0, 1000ULL);
 
-		if (irq_valid && gpio_get_value(ts->irq_gpio))
-			return -EAGAIN;
-		if (elapsed_us > 10000ULL)
+		if (elapsed_us > 25000ULL)
 			return -ETIMEDOUT;
 
 		buf[0] = EVENT_MAP_HANDSHAKING_or_SUB_CMD_BYTE;
@@ -2497,8 +2494,6 @@ static int nvt_read_diff_frame_locked(uint8_t *out_pipe, s64 *out_adc_us, s64 *o
 		return -EINVAL;
 	if (atomic_read(&recovery_in_progress))
 		return -EBUSY;
-	if (gpio_is_valid(ts->irq_gpio) && gpio_get_value(ts->irq_gpio))
-		return -EAGAIN;
 
 	memset(t, 0, sizeof(t));
 	mutex_lock(&ts->xbuf_lock);
@@ -2575,11 +2570,6 @@ static int nvt_read_diff_frame_locked(uint8_t *out_pipe, s64 *out_adc_us, s64 *o
 				(long long)snap.last_e, snap.last_k,
 				snap.last_sigma_us, pct, snap.n_hit, snap.n_tot);
 		}
-	}
-
-	if (gpio_is_valid(ts->irq_gpio) && gpio_get_value(ts->irq_gpio)) {
-		ret = -EAGAIN;
-		goto out_bus;
 	}
 
 	ret = (pipe == 0)
