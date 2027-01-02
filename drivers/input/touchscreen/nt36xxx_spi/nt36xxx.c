@@ -2227,7 +2227,12 @@ static void nvt_pll_observe(struct nvt_pll *p, s64 t_start, s64 t_end,
 	if (p->last_k > 1024)
 		p->n_roll++;
 
-	p->a_ns += e;
+	/* Negative feedback: adc > TARGET means we fired too late for the
+	 * current window (or waited too long for the next), so shift aim EARLIER. */
+	if (p->state == PLL_TRACK)
+		p->a_ns -= (e >> 1);
+	else
+		p->a_ns -= e;
 	p->n_acc++;
 
 	ae = e < 0 ? -e : e;
