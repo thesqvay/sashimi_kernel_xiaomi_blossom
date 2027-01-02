@@ -244,6 +244,8 @@ typedef enum {
 
 //---extern structures---
 extern struct nvt_ts_data *ts;
+void nvt_apply_game_touch_boost(bool enable);
+
 
 //---extern functions---
 int32_t CTP_SPI_READ(struct spi_device *client, uint8_t *buf, uint16_t len);

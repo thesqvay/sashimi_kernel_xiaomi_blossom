@@ -1589,6 +1589,7 @@ static struct delayed_work nvt_diff_check_work;
 static struct workqueue_struct *nvt_diff_check_wq;
 
 static bool drift_monitor_enable = true;
+static bool game_touch_boost = true;
 static unsigned int adc_phase_align = 1;
 static unsigned int adc_frame_period_us = 16115;
 
@@ -1783,6 +1784,31 @@ static ssize_t _name##_store(struct kobject *kobj, struct kobj_attribute *attr, 
 { int v; int r = kstrtoint(buf, 0, &v); if (r) return r; WRITE_ONCE(_var, clamp_t(int, v, _min, _max)); return count; } \
 static struct kobj_attribute nvt_attr_##_name = __ATTR(_name, 0644, _name##_show, _name##_store)
 
+static ssize_t game_touch_boost_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
+{
+	return scnprintf(buf, PAGE_SIZE, "%d\n", READ_ONCE(game_touch_boost) ? 1 : 0);
+}
+
+static ssize_t game_touch_boost_store(struct kobject *kobj, struct kobj_attribute *attr, const char *buf, size_t count)
+{
+	bool val;
+	int ret = kstrtobool(buf, &val);
+	if (ret)
+		return ret;
+
+	WRITE_ONCE(game_touch_boost, val);
+	if (bTouchIsAwake && ts) {
+		mutex_lock(&ts->lock);
+		if (bTouchIsAwake)
+			nvt_apply_game_touch_boost(val);
+		mutex_unlock(&ts->lock);
+	}
+	return count;
+}
+
+static struct kobj_attribute nvt_attr_game_touch_boost =
+	__ATTR(game_touch_boost, 0644, game_touch_boost_show, game_touch_boost_store);
+
 static struct kobj_attribute nvt_attr_drift_monitor_enable =
 	__ATTR(drift_monitor_enable, 0644, drift_monitor_enable_show, drift_monitor_enable_store);
 static struct kobj_attribute nvt_attr_debug_logs =
@@ -1895,6 +1921,7 @@ static struct kobj_attribute nvt_attr_info = __ATTR_RO(info);
 static struct attribute *nvt_dm_attrs[] = {
 	&nvt_attr_spi_flash_speed_x10.attr,
 	&nvt_attr_drift_monitor_enable.attr,
+	&nvt_attr_game_touch_boost.attr,
 	&nvt_attr_adc_phase_align.attr,
 	&nvt_attr_adc_first_wait_us.attr,
 	&nvt_attr_adc_poll_wait_us.attr,
@@ -1991,6 +2018,8 @@ static int nvt_do_fw_recovery(bool reset_first)
 		nvt_hw_reset_pulse();
 		ret = nvt_update_firmware_fast(ts->boot_update_firmware_name);
 	}
+	if (ret == 0 && READ_ONCE(game_touch_boost))
+		nvt_apply_game_touch_boost(true);
 	WRITE_ONCE(last_fw_recovery_jiffies, jiffies);
 	WRITE_ONCE(recovery_backoff_ms, ret ? min(recovery_backoff_ms * 2U, 2000U) : 100U);
 out_unlock:
@@ -3687,6 +3716,8 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 
 #if NVT_TOUCH_EXT_PROC
 	ret = nvt_extra_proc_init();
+	if (ret == 0 && READ_ONCE(game_touch_boost))
+		nvt_apply_game_touch_boost(true);
 	if (ret != 0) {
 		NVT_ERR("nvt extra proc init failed. ret=%d\n", ret);
 		goto err_extra_proc_init_failed;
@@ -4306,6 +4337,8 @@ static int32_t nvt_ts_resume(struct device *dev)
 
 	nvt_release_all_fingers();
 	WRITE_ONCE(bTouchIsAwake, 1);
+	if (READ_ONCE(game_touch_boost))
+		nvt_apply_game_touch_boost(true);
 
 #if WAKEUP_GESTURE
 	if (ts->is_gesture_mode)

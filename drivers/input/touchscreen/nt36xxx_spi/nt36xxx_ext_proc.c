@@ -2141,6 +2141,25 @@ Description:
 return:
 	Executive outcomes. 0---succeed. -12---failed.
 *******************************************************/
+
+void nvt_apply_game_touch_boost(bool enable)
+{
+	uint8_t sens = enable ? 3 : 0;
+	uint8_t max_pwr = enable ? 1 : 0;
+
+	pf_switch = 0;
+	sensitivity_switch = sens;
+	er_range_switch = 0;
+	max_power_switch = max_pwr;
+	pocket_palm_switch = 0;
+
+	nvt_set_pf_switch(0);
+	nvt_set_sensitivity_switch(sens);
+	nvt_set_er_range_switch(0);
+	nvt_set_max_power_switch(max_pwr);
+	nvt_set_pocket_palm_switch(0);
+}
+
 int32_t nvt_extra_proc_init(void)
 {
 	NVT_proc_fw_version_entry = proc_create(NVT_FW_VERSION, 0444, NULL,&nvt_fw_version_fops);
