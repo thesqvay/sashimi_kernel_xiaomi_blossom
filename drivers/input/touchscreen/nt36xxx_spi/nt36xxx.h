@@ -244,7 +244,6 @@ typedef enum {
 
 //---extern structures---
 extern struct nvt_ts_data *ts;
-void nvt_apply_game_touch_boost(bool enable);
 
 
 //---extern functions---

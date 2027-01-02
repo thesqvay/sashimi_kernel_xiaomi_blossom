@@ -95,6 +95,15 @@ struct nvt_ts_data *ts;
 extern atomic_t recovery_in_progress;
 extern atomic_t nvt_fw_gen;
 static atomic_t nvt_diff_probe_in_progress = ATOMIC_INIT(0);
+#if NVT_TOUCH_EXT_PROC && NVT_TOUCH_DIFF_CHECK
+extern int32_t nvt_set_pf_switch(uint8_t pf_switch);
+extern int32_t nvt_set_sensitivity_switch(uint8_t sensitivity_switch);
+extern int32_t nvt_set_er_range_switch(uint8_t er_range_switch);
+extern int32_t nvt_set_max_power_switch(uint8_t max_power_switch);
+extern int32_t nvt_set_pocket_palm_switch(uint8_t pocket_palm_switch);
+static void nvt_game_boost_work_func(struct work_struct *work);
+static DECLARE_DELAYED_WORK(nvt_game_boost_work, nvt_game_boost_work_func);
+#endif
 
 static inline void nvt_spi_retry_delay(void)
 {
@@ -933,6 +942,9 @@ static int32_t nvt_check_fw_status_nopage_fast(void)
 	for (i = 0; i < 160; i++) {
 		u64 el = div64_u64(ktime_get_ns() - t0, 1000ULL);
 
+		if (el > 25000ULL)
+			break;
+
 		buf[0] = EVENT_MAP_HANDSHAKING_or_SUB_CMD_BYTE;
 		buf[1] = 0x00;
 		ret = CTP_SPI_READ(ts->client, buf, 2);
@@ -1601,10 +1613,10 @@ static unsigned int adc_frame_period_us = 16115;
 #define PLL_T_MIN_US        16050U
 #define PLL_T_MAX_US        16180U
 
-#define PLL_LEAD_US         550U
-#define PLL_TARGET_ADC_US   3600U
+#define PLL_LEAD_US         450U
+#define PLL_TARGET_ADC_US   3350U
 #define PLL_HIT_LO_US       3000U
-#define PLL_HIT_HI_US       4300U
+#define PLL_HIT_HI_US       3900U
 #define PLL_ADC_MAX_US      21500U
 
 #define PLL_LOCK_NEED       3
@@ -1797,17 +1809,50 @@ static ssize_t game_touch_boost_store(struct kobject *kobj, struct kobj_attribut
 		return ret;
 
 	WRITE_ONCE(game_touch_boost, val);
-	if (bTouchIsAwake && ts) {
-		mutex_lock(&ts->lock);
-		if (bTouchIsAwake)
-			nvt_apply_game_touch_boost(val);
-		mutex_unlock(&ts->lock);
-	}
+#if NVT_TOUCH_EXT_PROC
+	schedule_delayed_work(&nvt_game_boost_work, 0);
+#endif
 	return count;
 }
 
 static struct kobj_attribute nvt_attr_game_touch_boost =
 	__ATTR(game_touch_boost, 0644, game_touch_boost_show, game_touch_boost_store);
+
+#if NVT_TOUCH_EXT_PROC && NVT_TOUCH_DIFF_CHECK
+static void nvt_game_boost_work_func(struct work_struct *work)
+{
+	static const uint8_t boost_on[5]  = {0, 3, 0, 1, 0};
+	static const uint8_t boost_off[5] = {0, 0, 0, 0, 0};
+	const uint8_t *v;
+	int i;
+
+	if (!READ_ONCE(bTouchIsAwake))
+		return;
+	if (atomic_read(&active_fingers) > 0) {
+		schedule_delayed_work(&nvt_game_boost_work, msecs_to_jiffies(200));
+		return;
+	}
+	v = READ_ONCE(game_touch_boost) ? boost_on : boost_off;
+
+	mutex_lock(&ts->lock);
+	for (i = 0; i < 5; i++) {
+		if (!bTouchIsAwake || atomic_read(&active_fingers) > 0) {
+			mutex_unlock(&ts->lock);
+			schedule_delayed_work(&nvt_game_boost_work,
+					      msecs_to_jiffies(200));
+			return;
+		}
+		switch (i) {
+		case 0: nvt_set_pf_switch(v[0]); break;
+		case 1: nvt_set_sensitivity_switch(v[1]); break;
+		case 2: nvt_set_er_range_switch(v[2]); break;
+		case 3: nvt_set_max_power_switch(v[3]); break;
+		case 4: nvt_set_pocket_palm_switch(v[4]); break;
+		}
+	}
+	mutex_unlock(&ts->lock);
+}
+#endif
 
 static struct kobj_attribute nvt_attr_drift_monitor_enable =
 	__ATTR(drift_monitor_enable, 0644, drift_monitor_enable_show, drift_monitor_enable_store);
@@ -2019,7 +2064,7 @@ static int nvt_do_fw_recovery(bool reset_first)
 		ret = nvt_update_firmware_fast(ts->boot_update_firmware_name);
 	}
 	if (ret == 0 && READ_ONCE(game_touch_boost))
-		nvt_apply_game_touch_boost(true);
+		schedule_delayed_work(&nvt_game_boost_work, 0);
 	WRITE_ONCE(last_fw_recovery_jiffies, jiffies);
 	WRITE_ONCE(recovery_backoff_ms, ret ? min(recovery_backoff_ms * 2U, 2000U) : 100U);
 out_unlock:
@@ -2218,18 +2263,16 @@ static void nvt_pll_observe(struct nvt_pll *p, s64 t_start, s64 t_end,
 	}
 	p->rej_cnt = 0;
 
-	e = ((s64)adc_us - (s64)PLL_TARGET_ADC_US) * 1000;
+	e = ((s64)PLL_TARGET_ADC_US - (s64)adc_us) * 1000;
 	kk = pll_fdiv(e + (T >> 1), T);
 	e -= kk * T;
 	p->last_k = (u32)(kk < 0 ? -kk : kk);
-	p->last_e = e;
+	p->last_e = -e;
 	p->frame_cnt += kk;
 	if (p->last_k > 1024)
 		p->n_roll++;
 
-	/* Negative feedback: adc > TARGET means we fired too late for the
-	 * current window (or waited too long for the next), so shift aim EARLIER. */
-	if (p->state == PLL_TRACK)
+	if (p->state == PLL_TRACK && !p->prob && !post_touch)
 		p->a_ns -= (e >> 1);
 	else
 		p->a_ns -= e;
@@ -2278,12 +2321,17 @@ static u32 nvt_pll_wait_us(struct nvt_pll *p, s64 now, s64 *target)
 		goto out;
 	}
 	T = (s64)(p->t_q16 >> PLL_Q);
+	if (T <= 0) {
+		*target = 0;
+		ret = 0;
+		goto out;
+	}
 	k = pll_cdiv(now + p->lead_ns + 300000 - p->a_ns, T);
 	if (k < 0)
 		k = 0;
 	boundary = p->a_ns + k * T;
 	tgt = boundary - p->lead_ns;
-	if (tgt <= now + 50000)
+	if (tgt <= now + 100000)
 		tgt += T;
 	w = clamp_t(s64, tgt - now, 0, 2 * T);
 	*target = tgt;
@@ -2568,11 +2616,11 @@ static void nvt_diff_check_func(struct work_struct *work)
 
 		if (READ_ONCE(adc_phase_align)) {
 			if (READ_ONCE(nvt_pll.state) == PLL_TRACK) {
-				first_us = 2650;
-				poll_us = 100;
+				first_us = 2500;
+				poll_us = 80;
 			} else {
 				first_us = 2400;
-				poll_us = 200;
+				poll_us = 100;
 			}
 			WRITE_ONCE(adc_first_wait_us, first_us);
 			WRITE_ONCE(adc_poll_wait_us, poll_us);
@@ -3721,8 +3769,6 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 
 #if NVT_TOUCH_EXT_PROC
 	ret = nvt_extra_proc_init();
-	if (ret == 0 && READ_ONCE(game_touch_boost))
-		nvt_apply_game_touch_boost(true);
 	if (ret != 0) {
 		NVT_ERR("nvt extra proc init failed. ret=%d\n", ret);
 		goto err_extra_proc_init_failed;
@@ -3814,6 +3860,10 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 
 	bTouchIsAwake = 1;
 	INIT_DELAYED_WORK(&nvt_lift_confirm_work, nvt_lift_confirm_work_func);
+#if NVT_TOUCH_EXT_PROC && NVT_TOUCH_DIFF_CHECK
+	if (READ_ONCE(game_touch_boost))
+		schedule_delayed_work(&nvt_game_boost_work, 0);
+#endif
 #if NVT_TOUCH_DIFF_CHECK
 	pll_init(&nvt_pll, READ_ONCE(adc_frame_period_us));
 	if (nvt_diff_check_wq && READ_ONCE(drift_monitor_enable))
@@ -4003,6 +4053,9 @@ static int32_t nvt_ts_remove(struct spi_device *client)
 	bTouchIsAwake = 0;
 	nvt_irq_enable(false);
 	cancel_delayed_work_sync(&nvt_lift_confirm_work);
+#if NVT_TOUCH_EXT_PROC && NVT_TOUCH_DIFF_CHECK
+	cancel_delayed_work_sync(&nvt_game_boost_work);
+#endif
 	free_irq(client->irq, ts);
 
 #if NVT_TOUCH_DIFF_CHECK
@@ -4126,6 +4179,9 @@ static void nvt_ts_shutdown(struct spi_device *client)
 	bTouchIsAwake = 0;
 	nvt_irq_enable(false);
 	cancel_delayed_work_sync(&nvt_lift_confirm_work);
+#if NVT_TOUCH_EXT_PROC && NVT_TOUCH_DIFF_CHECK
+	cancel_delayed_work_sync(&nvt_game_boost_work);
+#endif
 
 #if NVT_TOUCH_DIFF_CHECK
 	if (nvt_dm_params_kobj) {
@@ -4233,6 +4289,9 @@ static int32_t nvt_ts_suspend(struct device *dev)
 		cancel_delayed_work_sync(&nvt_diff_check_work);
 #endif
 	cancel_delayed_work_sync(&nvt_lift_confirm_work);
+#if NVT_TOUCH_EXT_PROC && NVT_TOUCH_DIFF_CHECK
+	cancel_delayed_work_sync(&nvt_game_boost_work);
+#endif
 #if NVT_TOUCH_ESD_PROTECT
 	NVT_LOG("cancel delayed work sync\n");
 	cancel_delayed_work_sync(&nvt_esd_check_work);
@@ -4342,8 +4401,10 @@ static int32_t nvt_ts_resume(struct device *dev)
 
 	nvt_release_all_fingers();
 	WRITE_ONCE(bTouchIsAwake, 1);
+#if NVT_TOUCH_EXT_PROC && NVT_TOUCH_DIFF_CHECK
 	if (READ_ONCE(game_touch_boost))
-		nvt_apply_game_touch_boost(true);
+		schedule_delayed_work(&nvt_game_boost_work, 0);
+#endif
 
 #if WAKEUP_GESTURE
 	if (ts->is_gesture_mode)
